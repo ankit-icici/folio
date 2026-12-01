@@ -4,13 +4,24 @@
    workbook is malformed. Optional: `node tools/excel_smoke.js out-dir` writes the workbook
    files there so they can be zipped and opened in Excel. No real data is used. */
 const fs = require('fs'), path = require('path');
+const {block, START, END} = require('./excel_extract');
 const root = path.join(__dirname, '..');
 const gs = fs.readFileSync(path.join(root, 'relay/Code.gs'), 'utf8');
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+/* 1. the relay's copy of the app's sums must equal what index.html holds today */
+let fresh;
+try { fresh = block(html); } catch (e) { console.error('EXCEL GATE: ' + e.message); process.exit(1); }
+const s0 = gs.indexOf(START), s1 = gs.indexOf(END);
+if (s0 < 0 || s1 < 0) { console.error('EXCEL GATE: app sums markers missing in relay/Code.gs'); process.exit(1); }
+if (gs.slice(s0, s1 + END.length) !== fresh) {
+  console.error('EXCEL GATE: the app\'s sums changed. Run `node tools/excel_sync.js`, commit, and paste ' +
+    'relay/Code.gs into the live Apps Script editor, or the daily Excel will disagree with the app.');
+  process.exit(1);
+}
+/* 2. run the core on a made-up account */
 const a = gs.indexOf('/* ==== excel core'), b = gs.indexOf('/* ==== end excel core ==== */');
 if (a < 0 || b < 0) { console.error('EXCEL GATE: excel core markers missing in relay/Code.gs'); process.exit(1); }
-const core = new Function(gs.slice(a, b) + '\nreturn {xlCalc_, xlSheets_, xlBook_};')();
-const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-
+const core = new Function(gs.slice(s0, s1 + END.length) + gs.slice(a, b) + '\nreturn {xlCalc_, xlSheets_, xlBook_};')();
 const doc = {
   stocks: {
     s1: {name: 'Infosys Ltd', symbol: 'INFY', pool: 'core', price: 1400, prevClose: 1390},
@@ -44,7 +55,7 @@ const navs = {1: {nav: 125, prev: 124, date: '26-11-2026'}};
 let fail = 0;
 const ok = (c, m) => { if (!c) { fail++; console.error('EXCEL GATE FAIL: ' + m); } };
 let c;
-try { c = core.xlCalc_(html, doc, quotes, navs); } catch (e) { console.error('EXCEL GATE: ' + e.message); process.exit(1); }
+try { c = core.xlCalc_(doc, quotes, navs); } catch (e) { console.error('EXCEL GATE: ' + e.message); process.exit(1); }
 ok(c.stocks.length === 3, 'three live stocks (sold-out one left out), got ' + c.stocks.length);
 const inf = c.stocks.find(s => s.symbol === 'INFY');
 ok(inf && inf.qty === 15 && Math.abs(inf.inv - 17000) < 1e-6, 'FIFO: 15 Infosys left costing 17000');
@@ -52,6 +63,12 @@ ok(inf && inf.price === 1500 && Math.abs(inf.cur - 22500) < 1e-6, "today's price
 ok(c.funds.length === 3 && c.funds[0].counted && c.funds[0].nav === 125, 'funds: closed one dropped, fresh NAV applied');
 ok(Math.abs(c.fundTot.cur - 12500) < 1e-6, 'fund total counts only your own fund');
 ok(c.esop && c.esop.lots.length === 2 && c.esop.price === 1600, 'ESOP lots priced');
+const xyz = c.stocks.find(s => s.symbol === 'XYZ');
+ok(xyz && xyz.stale && xyz.day === 0, 'a stock with no fresh price shows no today\'s change');
+ok(c.fundsFresh === 1 && c.fundsLive === 3, 'fund price count');
+const noEsopPrice = core.xlCalc_(doc, {INFY: quotes.INFY}, navs);
+const t = JSON.stringify(core.xlBook_(core.xlSheets_(noEsopPrice, 'x', 'y')));
+ok(/price not available today/.test(t), 'missing ESOP price is said, not shown as zero');
 for (const v of [c.stockTot.inv, c.stockTot.cur, c.fundTot.inv, c.esop.sum.net, c.esop.sum.pat])
   ok(typeof v === 'number' && isFinite(v), 'figures are numbers');
 const files = core.xlBook_(core.xlSheets_(c, '27 Nov 2026, 5:00 PM', '27 Nov 2026, 11:00 AM'));

@@ -180,76 +180,219 @@ function setupMonthlyBackup(){
   return 'trigger installed: 1st of every month, about 7am IST';
 }
 
-/* ==== excel core (pure: no Google services; also run by tools/excel_smoke.js) ==== */
-/* The daily Excel uses the APP'S OWN sums, so the two can never disagree: the live
-   index.html is fetched, the functions below are cut out of it by name and run on the
-   account document with that day's prices. tools/check_release.py refuses any app release
-   that removes or renames one of them, and tools/excel_smoke.js runs the whole path. */
-var XL_FUNCS = ['ESOP_SYM','POOL2','today','plusYear','heldLong','stockTxns','dayNetOrder',
-  'holding','totals','LIVEQ','withHolding','all','mfunds','mfTotals','hufTotals','privTotals',
-  'mfCounted','mfPrivate','VEST','esopDefaults','esops','esopLotRate','esopLivePx','esopPx',
-  'esopPool','esopSummary','vestedBy','thisYear','esopLots','esopSaleTax','esopVesting'];
-
-/* cut one top-level `function name(...){...}` or `const name=...;` out of the app source */
-function xlGrab_(src, name){
-  var m = new RegExp('\\n(function '+name+'\\(|const '+name+'=)').exec(src);
-  if (!m) throw new Error('app function missing: '+name);
-  var i = m.index+1, isFn = m[1].charAt(0)==='f', depth = 0, opened = false, q = null;
-  for (var k=i; k<src.length; k++){
-    var c = src.charAt(k), n = src.charAt(k+1);
-    if (q){ if (c==='\\'){ k++; continue; } if (c===q) q=null; continue; }
-    if (c==='/' && n==='*'){ k = src.indexOf('*/',k+2)+1; continue; }
-    if (c==='/' && n==='/'){ k = src.indexOf('\n',k)-1; continue; }
-    if (c==='"'||c==="'"||c==='`'){ q=c; continue; }
-    if (c==='('||c==='{'||c==='['){ depth++; if (c==='{') opened=true; continue; }
-    if (c===')'||c==='}'||c===']'){ depth--; if (isFn && opened && depth===0 && c==='}') return src.slice(i,k+1); continue; }
-    if (!isFn && depth===0 && (c===';' || (c==='\n' && opened && src.charAt(k-1)==='}')))
-      return src.slice(i,k+1);
-  }
-  throw new Error('could not read app function: '+name);
+/* ==== app sums: GENERATED from index.html by `node tools/excel_sync.js` - do not edit by hand ==== */
+function xlApp_(stocks, txns, meta, idx){
+const ESOP_SYM="ICICIBANK";
+const POOL2="Satellite";
+const today=()=>new Date().toISOString().slice(0,10);
+const plusYear=d=>{const [y,m,dd]=d.split("-").map(Number);
+  return new Date(Date.UTC(y+1,m-1,dd)).toISOString().slice(0,10);};
+const heldLong=(buyD,sellD)=>!!buyD&&!!sellD&&sellD>plusYear(buyD);
+function stockTxns(sid){
+  return Object.entries(txns).filter(([,t])=>t.stockId===sid).map(([id,t])=>({id,...t}))
+    .sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:(a.seq||0)-(b.seq||0));
 }
+const dayNetOrder=ts=>[...ts].sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:
+  (a.side===b.side?(a.seq||0)-(b.seq||0):(a.side==="buy"?-1:1)));
+function holding(sid){
+  const lots=[];
+  for(const t of dayNetOrder(stockTxns(sid))){
+    if(t.noLot) continue; /* flow-only record: already reflected in imported lots */
+    if(t.side==="buy") lots.push({q:t.qty,p:t.price,d:t.date});
+    else{ let r=t.qty;
+      /* same-day lots first (the day-net), then oldest */
+      lots.sort((x,y)=>(x.d===t.date?0:1)-(y.d===t.date?0:1));
+      while(r>0&&lots.length){ const l=lots[0],take=Math.min(l.q,r); l.q-=take; r-=take; if(l.q<=1e-9)lots.shift(); }
+      lots.sort((x,y)=>x.d<y.d?-1:x.d>y.d?1:0);
+    }
+  }
+  let qty=0,inv=0; for(const l of lots){qty+=l.q;inv+=l.q*l.p;}
+  const s=stocks[sid]||{}, cp=s.price||0, pc=s.prevClose||cp;
+  const cur=qty*cp, pl=cur-inv, day=qty*(cp-pc);
+  return {qty,inv,avg:qty>0?inv/qty:0,cur,pl,
+    plPct:inv>0?pl/inv*100:0,day,dayPct:(qty>0&&pc>0)?(cp-pc)/pc*100:0,lots};
+}
+function totals(list){
+  const t={inv:0,cur:0,day:0,prevVal:0,up:0,down:0};
+  for(const x of list){ t.inv+=x.h.inv; t.cur+=x.h.cur; t.day+=x.h.day;
+    t.prevVal+=x.h.qty*((x.s.prevClose)||x.s.price||0);
+    if(x.h.qty>0){ if(x.h.day>0)t.up++; else if(x.h.day<0)t.down++; } }
+  t.pl=t.cur-t.inv; t.plPct=t.inv>0?t.pl/t.inv*100:0;
+  t.dayPct=t.prevVal>0?t.day/t.prevVal*100:0;
+  return t;
+}
+const LIVEQ=1e-9;
+const withHolding=()=>Object.keys(stocks).filter(id=>!stocks[id].closed)
+  .map(id=>({id,s:stocks[id],h:holding(id)}));
+const all=()=>withHolding().filter(x=>x.h.qty>LIVEQ)
+  .sort((a,b)=>b.h.cur-a.h.cur||a.s.name.localeCompare(b.s.name));
+function mfunds(){ return (meta.mf&&meta.mf.funds)||{}; }
+function mfTotals(){          /* personal funds only - the HUF entity never joins a return */
+  let inv=0,cur=0,day=0,dayBase=0;
+  for(const f of Object.values(mfunds())){
+    if(!mfCounted(f)) continue;
+    const u=+f.units||0, nav=+f.nav||0;
+    inv+=+f.inv||0; cur+=u*nav;
+    if(+f.prevNav>0){ day+=u*(nav-f.prevNav); dayBase+=u*f.prevNav; }
+  }
+  return {inv,cur,pl:cur-inv,plPct:inv>0?(cur-inv)/inv*100:0,
+          day,dayPct:dayBase>0?day/dayBase*100:0};
+}
+function hufTotals(){
+  let inv=0,cur=0;
+  for(const f of Object.values(mfunds())){
+    if(f.who!=="HUF") continue;
+    inv+=+f.inv||0; cur+=(+f.units||0)*(+f.nav||0);
+  }
+  return {inv,cur};
+}
+function privTotals(){          /* shown on its own, never folded into a total */
+  let inv=0,cur=0;
+  for(const f of Object.values(mfunds())){
+    if(!mfPrivate(f)) continue;
+    inv+=+f.inv||0; cur+=(+f.units||0)*(+f.nav||0);
+  }
+  return {inv,cur};
+}
+const mfCounted=f=>!(f.who==="HUF")&&!f.priv;
+const mfPrivate=f=>!!f.priv;
+const VEST=[0.30,0.30,0.40];
+const esopDefaults={taxPerq:34,taxCg:20,taxLt:12.5};
+function esops(){
+  const e=meta.esops||{};
+  return {grants:e.grants||{},lots:e.lots||{},pool:e.pool||{},cmp:e.cmp,
+    taxPerq:isFinite(e.taxPerq)?e.taxPerq:esopDefaults.taxPerq,
+    taxCg:isFinite(e.taxCg)?e.taxCg:(isFinite(e.taxSt)?e.taxSt:esopDefaults.taxCg),
+    taxLt:isFinite(e.taxLt)?e.taxLt:esopDefaults.taxLt};
+}
+function esopLotRate(l,E){
+  if(isFinite(parseFloat(l.cgr))&&+l.cgr>=0) return +l.cgr;
+  return heldLong(l.date,today())?E.taxLt:E.taxCg;
+}
+const esopLivePx=()=>{const q=idx[ESOP_SYM]; return q&&q.p>0?q.p:0;};
+const esopPx=()=>{const E=esops(); return isFinite(+E.cmp)&&+E.cmp>0?+E.cmp:esopLivePx();};
+function esopPool(){
+  const E=esops(); let q=0,basis=0,gc=0,pq=0;
+  for(const l of Object.values(E.lots)){
+    const g=E.grants[l.gid]||{}, n=+l.qty||0, fmv=+l.fmv||0, gp=+g.strike||0;
+    q+=n; basis+=n*fmv; gc+=n*gp;
+    /* the tax actually paid on that exercise - the rate differed year to year */
+    pq+=isFinite(+l.perq)&&+l.perq>=0?+l.perq:Math.max(0,n*(fmv-gp))*E.taxPerq/100;
+  }
+  const p=E.pool||{};
+  const qty=isFinite(+p.qty)?+p.qty:q;
+  return {qty,
+          fmv:isFinite(+p.fmv)?+p.fmv:(q?basis/q:0),
+          gpx:isFinite(+p.gpx)?+p.gpx:(q?gc/q:0),
+          perq:isFinite(+p.perq)?+p.perq:(q?pq*qty/q:0)};
+}
+function esopSummary(){
+  const E=esops(), P=esopPool(), cmp=esopPx();
+  const value=P.qty*cmp;
+  /* lot by lot, each at its own rate - unless the quantity or average was overridden on the
+     dashboard, when only the pool is known and the short-term rate applies to all of it */
+  const pool=E.pool||{}, byLot=!isFinite(+pool.qty)&&!isFinite(+pool.fmv);
+  const cgTax=byLot?esopSaleTax(esopLots(),E)
+                   :Math.max(0,P.qty*(cmp-P.fmv))*E.taxCg/100;
+  const grantCost=P.qty*P.gpx;
+  const perqTax=P.perq;
+  const spread=Math.max(0,P.qty*(P.fmv-P.gpx));
+  return {...P,cmp,value,cgTax,net:value-cgTax,grantCost,perqTax,spread,
+          perqRate:spread?perqTax/spread*100:0,
+          pat:value-cgTax-grantCost-perqTax};
+}
+function vestedBy(g,year){
+  const n=year-(+g.year); let f=0;
+  for(let i=0;i<VEST.length;i++) if(n>=i+1) f+=VEST[i];
+  return Math.round((+g.qty||0)*f);
+}
+const thisYear=()=>new Date().getFullYear();
+function esopLots(){
+  const E=esops(), px=esopPx(), out=[];
+  for(const [id,l] of Object.entries(E.lots)){
+    const g=E.grants[l.gid]||{}, qty=+l.qty||0, fmv=+l.fmv||0, strike=+g.strike||0;
+    const perq=isFinite(+l.perq)&&+l.perq>=0?+l.perq:Math.max(0,qty*(fmv-strike))*E.taxPerq/100;
+    const cash=qty*strike+perq;                 /* what it actually cost you */
+    const value=qty*px, gain=value-qty*fmv;
+    const rate=esopLotRate(l,E);
+    const tax=gain>0?gain*rate/100:0;
+    out.push({id,gid:l.gid,year:+g.year||0,qty,fmv,strike,date:l.date||"",
+      perq,cash,value,gain,tax,net:value-tax,rate});
+  }
+  return out.sort((a,b)=>a.year-b.year||b.qty-a.qty);
+}
+function esopSaleTax(rows,E){
+  let st=0,lt=0,own=0;
+  for(const r of rows){
+    const l=E.lots[r.id]||{};
+    if(isFinite(parseFloat(l.cgr))&&+l.cgr>=0) own+=r.tax;
+    else if(heldLong(l.date,today())) lt+=r.gain;
+    else st+=r.gain;
+  }
+  if(st<0){ lt+=st; st=0; }
+  return st*E.taxCg/100+Math.max(0,lt)*E.taxLt/100+own;
+}
+function esopVesting(){
+  const E=esops(), y0=thisYear(), by={};
+  for(const g of Object.values(E.grants)){
+    for(let y=y0+1;y<=(+g.year)+VEST.length;y++){
+      const q=vestedBy(g,y)-vestedBy(g,y-1);
+      if(q>0){ (by[y]=by[y]||{q:0,rows:[]}); by[y].q+=q; by[y].rows.push({year:g.year,q}); }
+    }
+  }
+  return by;
+}
+return {ESOP_SYM:ESOP_SYM, POOL2:POOL2, all:all, totals:totals, mfunds:mfunds, mfTotals:mfTotals, hufTotals:hufTotals, privTotals:privTotals, mfCounted:mfCounted, mfPrivate:mfPrivate, esops:esops, esopLots:esopLots, esopSummary:esopSummary, esopVesting:esopVesting};
+}
+/* ==== end app sums ==== */
 
-/* run the app's sums on the document. quotes = {SYM:{p,pc}}, navs = {code:{nav,prev,date}} */
-function xlCalc_(html, doc, quotes, navs){
-  var code = XL_FUNCS.map(function(n){ return xlGrab_(html, n); }).join('\n');
+/* ==== excel core (pure: no Google services; also run by tools/excel_smoke.js) ==== */
+/* The daily Excel uses the APP'S OWN sums: xlApp_ (the "app sums" block above) is a copy of the
+   app's functions, generated from index.html by tools/excel_sync.js. Nothing is fetched or
+   evaluated at run time. tools/excel_smoke.js fails any release whose index.html no longer
+   matches the copy, so the two cannot drift; when it fails, run excel_sync.js and paste
+   relay/Code.gs into the live editor. */
+
+/* run the app's sums on the document. quotes = {SYM:{p,pc}}, navs = {code:{nav,prev,date}}.
+   A price that is not fresh today keeps the last known one, with no "today's change". */
+function xlCalc_(doc, quotes, navs){
   var D = JSON.parse(JSON.stringify(doc));
   var stocks = D.stocks||{}, txns = D.txns||{}, meta = {mf:D.mf, esops:D.esops}, idx = {};
-  var app = new Function('stocks','txns','meta','idx', code+
-    '\nreturn {ESOP_SYM:ESOP_SYM,POOL2:POOL2,all:all,totals:totals,mfunds:mfunds,mfTotals:mfTotals,'+
-    'hufTotals:hufTotals,privTotals:privTotals,mfCounted:mfCounted,mfPrivate:mfPrivate,esops:esops,'+
-    'esopLots:esopLots,esopSummary:esopSummary,esopVesting:esopVesting,esopOn:function(){'+
-    'var e=meta.esops||{};return Object.keys(e.lots||{}).length||Object.keys(e.grants||{}).length;}};')
-    (stocks, txns, meta, idx);
+  var app = xlApp_(stocks, txns, meta, idx), stale = {};
   Object.keys(stocks).forEach(function(id){
     var s = stocks[id], v = s.symbol && quotes[s.symbol];
     if (v && v.p > 0){ s.price = v.p; s.prevClose = v.pc || v.p; }
+    else { s.prevClose = s.price; stale[id] = 1; }
   });
   if (quotes[app.ESOP_SYM]) idx[app.ESOP_SYM] = quotes[app.ESOP_SYM];
-  var F = (D.mf && D.mf.funds) || {};
+  var F = (D.mf && D.mf.funds) || {}, fundsFresh = 0, fundsLive = 0;
   Object.keys(F).forEach(function(id){
     var f = F[id], v = f.code && navs[f.code];
-    if (v && v.nav > 0){ f.nav = v.nav; f.navDate = v.date; if (v.prev > 0) f.prevNav = v.prev; }
+    if ((+f.units||0) > 0) fundsLive++;
+    if (v && v.nav > 0){ f.nav = v.nav; f.navDate = v.date; f.prevNav = v.prev > 0 ? v.prev : v.nav; if ((+f.units||0) > 0) fundsFresh++; }
+    else { f.prevNav = f.nav; f.fresh = false; }
   });
   var list = app.all(), st = app.totals(list), mt = app.mfTotals();
-  var fresh = list.filter(function(x){ var v = x.s.symbol && quotes[x.s.symbol]; return v && v.p > 0; }).length;
+  var fresh = list.filter(function(x){ return !stale[x.id]; }).length;
   var priced = list.length;
   var funds = Object.keys(F).map(function(id){ return F[id]; })
     .filter(function(f){ return (+f.units||0) > 0; })
     .map(function(f){
       var u = +f.units||0, nav = +f.nav||0, inv = +f.inv||0, cur = u*nav;
-      return {name:f.name, who: f.priv ? 'Private' : (f.who==='HUF' ? 'HUF' : 'You'),
+      return {name:f.name, stale: f.fresh===false, who: f.priv ? 'Private' : (f.who==='HUF' ? 'HUF' : 'You'),
         counted: app.mfCounted(f), units:u, inv:inv, nav:nav, navDate:f.navDate||'', cur:cur,
         pl:cur-inv, plPct: inv>0 ? (cur-inv)/inv*100 : 0};
     })
     .sort(function(a,b){ return (b.counted-a.counted) || (a.who<b.who?-1:a.who>b.who?1:0) || (b.cur-a.cur); });
   var out = {
-    stocks: list.map(function(x){ return {name:x.s.name, symbol:x.s.symbol||'',
+    stocks: list.map(function(x){ return {name:x.s.name, stale:!!stale[x.id], symbol:x.s.symbol||'',
       group: x.s.pool==='ipo' ? app.POOL2 : 'Core', qty:x.h.qty, avg:x.h.avg, inv:x.h.inv,
       price:x.s.price||0, cur:x.h.cur, pl:x.h.pl, plPct:x.h.plPct, day:x.h.day}; }),
     stockTot: st, fundTot: mt, funds: funds, huf: app.hufTotals(), priv: app.privTotals(),
-    freshPrices: fresh, pricedStocks: priced, esop: null
+    freshPrices: fresh, pricedStocks: priced, fundsFresh: fundsFresh, fundsLive: fundsLive, esop: null
   };
-  if (app.esopOn()){
+  var eo = D.esops || {};
+  if (Object.keys(eo.lots||{}).length || Object.keys(eo.grants||{}).length){
     var E = app.esops(), S = app.esopSummary(), V = app.esopVesting();
     out.esop = {sum:S, lots: app.esopLots().map(function(r){ return {year:r.year, date:r.date,
       qty:r.qty, fmv:r.fmv, value:r.value, gain:r.gain, rate:r.rate, tax:r.tax, net:r.net}; }),
@@ -260,7 +403,7 @@ function xlCalc_(html, doc, quotes, navs){
 }
 
 /* ---- a small .xlsx writer: inline strings, styles collected as they are used ---- */
-function xlEsc_(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+function xlEsc_(s){ return String(s==null?'':s).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g,'').replace(/[&<>"]/g,function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
 var XL_FMT = {
   text: 0, int: '#,##0', units: '#,##0.000', price: '"₹"#,##0.00', pct: '+0.0"%";-0.0"%";0.0"%"',
@@ -280,6 +423,7 @@ function xlBook_(sheets){
     return xfKey[key];
   }
   var FONTS = {n:0, b:1, g:2, r:3, m:4, t:5, h:1};
+  style('text','n');                  /* xf 0 is what Excel uses for cells typed in later */
   function col(n){ var s=''; n++; while(n>0){ var r=(n-1)%26; s=String.fromCharCode(65+r)+s; n=Math.floor((n-1)/26); } return s; }
   var files = {};
   sheets.forEach(function(sh, si){
@@ -288,7 +432,8 @@ function xlBook_(sheets){
         if (c==null || c==='') return '';
         if (typeof c !== 'object') c = {v:c};
         var ref = col(ci)+(ri+1), font = c.f || 'n';
-        if (typeof c.v === 'number' && isFinite(c.v)){
+        if (typeof c.v === 'number' && !isFinite(c.v)) c = {v:'\u2014', f:c.f};
+        if (typeof c.v === 'number'){
           var fmt = c.k==='money' ? xlMoneyFmt_(c.v) : (!c.k || c.k==='qty') ? (Math.abs(c.v-Math.round(c.v))<1e-9 ? 'int' : 'units') : c.k;
           if (c.sign) font = c.v > 0 ? 'g' : (c.v < 0 ? 'r' : font);
           return '<c r="'+ref+'" s="'+style(fmt,font)+'"><v>'+c.v+'</v></c>';
@@ -370,26 +515,28 @@ function xlSheets_(c, when, savedAt){
   ov.push([{v:'Total',f:'b'}, M(ti,'b'), M(tc,'b'), M(tc-ti,'b',true), P(ti>0?(tc-ti)/ti*100:0,'b'), M(st.day+mt.day,'b',true)]);
   ov.push([]); ov.push([{v:'Kept outside the total above, as in the app', f:'b'}]);
   ov.push([H('Part'), H('Invested'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H('')]);
-  if (c.esop){ var S = c.esop.sum;
+  if (c.esop && !(c.esop.price > 0)) ov.push(['ESOP shares', {v:'price not available today', f:'m'}]);
+  else if (c.esop){ var S = c.esop.sum;
     ov.push(['ESOP shares (value after tax if sold today)', M(S.grantCost+S.perqTax), M(S.net), M(S.pat,'n',true),
       P(S.grantCost+S.perqTax>0 ? S.pat/(S.grantCost+S.perqTax)*100 : 0), '']); }
   if (c.huf.cur>0) ov.push(['Mutual funds held by the HUF', M(c.huf.inv), M(c.huf.cur), M(c.huf.cur-c.huf.inv,'n',true), P(c.huf.inv>0?(c.huf.cur-c.huf.inv)/c.huf.inv*100:0), '']);
   if (c.priv.cur>0) ov.push(['Private mutual funds', M(c.priv.inv), M(c.priv.cur), M(c.priv.cur-c.priv.inv,'n',true), P(c.priv.inv>0?(c.priv.cur-c.priv.inv)/c.priv.inv*100:0), '']);
   ov.push([]); ov.push(note('Stock prices: today\'s for '+c.freshPrices+' of '+c.pricedStocks+' stocks; any other uses the last price Folio saw.'));
-  ov.push(note('Mutual fund prices are published once a day, so they are usually the previous working day\'s.'));
+  ov.push(note('Fund prices: the latest published for '+c.fundsFresh+' of '+c.fundsLive+' funds (funds publish once a day, so usually the previous working day\'s); any other uses the last price Folio saw.'));
 
   var sr = [[{v:'Stocks', f:'t'}], note('Prices as of '+when+' (IST). Largest holding first.'), [],
     [H('Stock'), H('Symbol'), H('Group'), H('Shares'), H('Average buy price'), H('Invested'), H('Price today'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H("Today's change")]];
-  c.stocks.forEach(function(x){ sr.push([x.name, x.symbol, x.group, {v:x.qty,k:'qty'}, {v:x.avg,k:'price'}, M(x.inv), {v:x.price,k:'price'}, M(x.cur), M(x.pl,'n',true), P(x.plPct), M(x.day,'n',true)]); });
+  c.stocks.forEach(function(x){ sr.push([x.name+(x.stale?' (last known price)':''), x.symbol, x.group, {v:x.qty,k:'qty'}, {v:x.avg,k:'price'}, M(x.inv), {v:x.price,k:'price'}, M(x.cur), M(x.pl,'n',true), P(x.plPct), M(x.day,'n',true)]); });
   sr.push([{v:'Total',f:'b'}, '', '', '', '', M(st.inv,'b'), '', M(st.cur,'b'), M(st.pl,'b',true), P(st.plPct,'b'), M(st.day,'b',true)]);
 
   var fr = [[{v:'Mutual funds', f:'t'}], note('Funds held by the HUF and private funds are listed but kept out of the total, as in the app.'), [],
     [H('Fund'), H('Held by'), H('Units'), H('Invested'), H('Latest price'), H('Price date'), H('Value today'), H('Profit or loss'), H('Profit or loss %')]];
-  c.funds.forEach(function(f){ fr.push([f.name, f.who, {v:f.units,k:'qty'}, M(f.inv), {v:f.nav,k:'price'}, xlDate_(f.navDate), M(f.cur), M(f.pl,'n',true), P(f.plPct)]); });
+  c.funds.forEach(function(f){ fr.push([f.name+(f.stale?' (last known price)':''), f.who, {v:f.units,k:'qty'}, M(f.inv), {v:f.nav,k:'price'}, xlDate_(f.navDate), M(f.cur), M(f.pl,'n',true), P(f.plPct)]); });
   fr.push([{v:'Total (your funds in the total)',f:'b'}, '', '', M(mt.inv,'b'), '', '', M(mt.cur,'b'), M(mt.pl,'b',true), P(mt.plPct,'b')]);
 
   var er = [[{v:'ESOPs', f:'t'}]];
   if (!c.esop) er.push(note('No ESOPs recorded.'));
+  else if (!(c.esop.price > 0)) er.push(note('The share price was not available today, so no values are shown. Tomorrow\'s file will have them.'));
   else {
     var E = c.esop, S2 = E.sum;
     er.push(note('Price today '+xlRupee_(S2.cmp||0)+' ('+when+' IST). Tax on a sale: '+E.taxCg+'% if held up to a year in the demat, '+E.taxLt+'% after that.'));
@@ -416,17 +563,13 @@ function xlSheets_(c, when, savedAt){
 }
 /* ==== end excel core ==== */
 
-/* The daily Excel: fetch the live app (for its sums) and the day's prices, run the excel core,
-   and zip the parts into an .xlsx. No spreadsheet service is used, so no extra permission. */
-var XL_APP_URL = 'https://ankit-icici.github.io/folio/index.html';
-function excelBlob_(doc, stamp, when, saved){
-  var r = UrlFetchApp.fetch(XL_APP_URL+'?x='+Date.now(), {muteHttpExceptions:true});
-  if (r.getResponseCode() !== 200) throw new Error('the app could not be read ('+r.getResponseCode()+')');
-  var html = r.getContentText();
+/* The daily Excel: fetch the day's prices, run the excel core, and zip the parts into an .xlsx.
+   No spreadsheet service is used, so no extra permission, and no code is fetched. */
+function excelBlob_(doc, stamp, when, saved, started){
   var syms = {}, S = doc.stocks || {};
   Object.keys(S).forEach(function(id){ if (S[id].symbol) syms[S[id].symbol] = 1; });
-  var es = /\nconst ESOP_SYM="([^"]*)"/.exec(html);
-  if (es && es[1] && doc.esops) syms[es[1]] = 1;
+  var es = xlApp_({}, {}, {}, {}).ESOP_SYM;
+  if (es && doc.esops) syms[es] = 1;
   var quotes = quotes_(Object.keys(syms).join(',')) || {};
   var F = (doc.mf && doc.mf.funds) || {}, codes = [], navs = {};
   Object.keys(F).forEach(function(id){ var f = F[id];
@@ -440,8 +583,10 @@ function excelBlob_(doc, stamp, when, saved){
       if (d[0]) navs[codes[i]] = {nav:parseFloat(d[0].nav), prev: d[1] ? parseFloat(d[1].nav) : 0, date:d[0].date};
     } catch(e){} });
   }
-  var files = xlBook_(xlSheets_(xlCalc_(html, doc, quotes, navs), when, saved));
-  var blobs = Object.keys(files).map(function(k){ return Utilities.newBlob(files[k], 'application/xml', k); });
+  if (Date.now() - started > 120000) throw new Error('prices were too slow today');
+  var files = xlBook_(xlSheets_(xlCalc_(doc, quotes, navs), when, saved));
+  var blobs = Object.keys(files).map(function(k){
+    return Utilities.newBlob('', 'application/xml', k).setDataFromString(files[k], 'UTF-8'); });
   return Utilities.zip(blobs, 'Folio-'+stamp+'.xlsx')
     .setContentType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 }
@@ -473,7 +618,7 @@ function dailyBackup(){
     if (!d || !(count_(d,'stocks') || count_(d,'mf','funds'))) { bad.push(names[i]+': data file unreadable or empty'); continue; }
     atts.push(Utilities.newBlob(txt, 'application/json', 'Folio-daily-'+stamp+'.json'));
     var savedTxt = d.savedAt&&!isNaN(new Date(d.savedAt)) ? Utilities.formatDate(new Date(d.savedAt),'Asia/Kolkata','d MMM yyyy, h:mm a') : 'unknown';
-    try { atts.unshift(excelBlob_(d, stamp, when, savedTxt)); }
+    try { atts.unshift(excelBlob_(d, stamp, when, savedTxt, now.getTime())); }
     catch (e) { xlNote = 'The Excel copy could not be made today ('+e.message+'). The backup file is attached as usual.'; }
     lines.push(count_(d,'stocks')+' stocks, '+count_(d,'txns')+' transactions, '+
                count_(d,'mf','funds')+' funds, '+count_(d,'mf','txs')+' fund transactions, '+

@@ -115,6 +115,7 @@ everyone out - leave them alone.
   causes are a plain shortcut instead of an installed app, or a stale installed copy). If it
   recurs, check App info on the phone: an installed app shows its own storage. Never list one
   file twice.
+- `tools/excel_smoke.js` — release gate for the daily Excel (see *The daily Excel*).
 - `tools/check_release.py` + `.github/workflows/pages.yml` — the release gate (v97). Every push
   to `main` runs the check, and only a pass is published to Pages; a failure leaves the previous
   build live and GitHub emails the owner. It tests the BUILD/CACHE pair, every pre-cached and
@@ -1098,6 +1099,42 @@ funds before sending; a missing address, missing file or unreadable data sends a
   the other account's storage is shared with its Drive (it was about two-thirds full on
   2026-11-27), and to sign into that account now and then: Google may delete a personal
   account after about two years with no sign-in.
+
+### The daily Excel (2026-12-01)
+
+The 5 pm email also carries `Folio-YYYY-MM-DD-HHmm.xlsx`, a plain-English workbook the owner
+asked for ("easy to read for a layman... 4 tabs: overview, stocks, mf, esops"):
+- **Overview** - Stocks, Mutual funds and Total (invested, value today, profit or loss in ₹
+  and %, today's change), exactly the app's Home scope; then, "kept outside the total, as in
+  the app": ESOPs (value after tax, profit after tax), HUF funds, private funds; then a note on
+  how many stock prices were fresh and that fund prices are the last published day's.
+- **Stocks** - one row per live holding (the app's `all()` order: largest first), with group,
+  shares, average buy price, invested, price today, value, P&L ₹/% and today's change; total.
+- **Mutual funds** - every fund with units, held by You/HUF/Private, latest price and its date;
+  total over the funds the app counts.
+- **ESOPs** - one row per exercised lot (grant, date it reached the demat, shares, exercise
+  price, value, gain, the lot's tax rate, tax and value after tax), the summary the ESOP tab
+  shows, and options still to vest by year.
+**How the numbers stay identical to the app:** the backend fetches the LIVE `index.html` at send
+time and cuts the app's own functions out of it by name (`XL_FUNCS` / `xlGrab_` in the relay's
+"excel core"), then runs them on the account file with that day's prices (relay `quotes_` for
+stocks and `ESOP_SYM`; mfapi `?startDate/endDate` for the last two NAVs). There is no second
+copy of any sum. Proven on the owner's real data on 2026-12-01: every stock row, both totals,
+HUF/private, the ESOP summary and every lot matched the app's own functions with a max
+difference of 0. **Consequences:** (1) renaming or removing any name in `XL_FUNCS`, or giving
+one of them a new dependency, breaks the Excel - `tools/excel_smoke.js` runs in the release
+workflow and blocks such a release; if it fails, update `XL_FUNCS` (repo AND the live editor)
+rather than working round it; (2) the extraction anchors on a top-level `\nfunction name(` or
+`\nconst name=`, so keep those declarations at column 0.
+**The file is written by hand** (`xlSheets_` -> `xlBook_` -> `Utilities.zip`): inline strings, a
+styles part built from the formats actually used, rupees in Indian grouping chosen by size
+(`xlMoneyFmt_`: thousands / lakhs / crores need different format codes), gains green and losses
+red, frozen header rows, landscape one-page-wide printing. No SpreadsheetApp, so no new
+permission and nothing left in Drive. Checked by opening the sample in Microsoft Excel and
+exporting each tab to PDF; a release changing the layout should repeat that check (zip the
+parts `node tools/excel_smoke.js <dir>` writes, open in Excel).
+**Failure never blocks the backup:** if the app cannot be fetched or the sums throw, the email
+still goes with the JSON, the subject gains "· no Excel today" and the body says why.
 
 ### Monthly off-Drive backup
 

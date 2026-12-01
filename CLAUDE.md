@@ -1081,7 +1081,7 @@ funds before sending; a missing address, missing file or unreadable data sends a
   function that was then removed, so no address sits in the live code either); the first email
   arrived in the other account's INBOX (not spam) with the attachment and counts matching the
   live document. Triggers page shows exactly one `dailyBackup` and one `monthlyBackup`. The
-  first scheduled 5 pm run is still to be seen - check for it the next day.
+  scheduled run is confirmed: the 30 Nov 2026 email arrived at 5:04 PM.
 - **How it was decided:** the owner first asked for this email, then for a Drive folder keeping
   the last 10 files (older ones to "To be deleted") in his other account. A Drive folder needs
   a second script in the other account, because a file the Folio script creates is owned by
@@ -1150,6 +1150,12 @@ western), gains green and losses red, frozen header rows, landscape one-page-wid
 "NaN" (shown as "—"), control characters stripped. No SpreadsheetApp, so no new permission and
 nothing left in Drive. Checked by opening the sample in Microsoft Excel and exporting each tab to
 PDF; a layout change should repeat that (`node tools/excel_smoke.js <dir>`, zip the parts, open).
+**Live since 2026-12-01, 12:10 IST:** pasted into the editor (the live code had equalled the
+mirror apart from one blank line; the whole mirror, header comment included, is now the live
+code), `dailyBackup` run once from the editor: done in 4 s with no new permission prompt, the
+email reached the other account with both files, and the .xlsx opened in Gmail's viewer with
+all four tabs (16 of 16 stock prices and 11 of 11 fund prices fresh) - proof that
+`Utilities.zip` keeps the folder paths Excel needs.
 **Failure never blocks the backup:** if prices are too slow (over 2 minutes) or anything throws,
 the email still goes with the JSON, the subject gains "· no Excel today" and the body says why.
 **Sharing copy:** the shared zip's `relay/Code.gs` must have its app-sums block regenerated from

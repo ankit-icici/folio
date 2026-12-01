@@ -115,6 +115,8 @@ everyone out - leave them alone.
   causes are a plain shortcut instead of an installed app, or a stale installed copy). If it
   recurs, check App info on the phone: an installed app shows its own storage. Never list one
   file twice.
+- `tools/excel_smoke.js`, `tools/excel_sync.js`, `tools/excel_extract.js` — the daily Excel's
+  release gate, its copy generator and their shared extractor (see *The daily Excel*).
 - `tools/check_release.py` + `.github/workflows/pages.yml` — the release gate (v97). Every push
   to `main` runs the check, and only a pass is published to Pages; a failure leaves the previous
   build live and GitHub emails the owner. It tests the BUILD/CACHE pair, every pre-cached and
@@ -1079,7 +1081,7 @@ funds before sending; a missing address, missing file or unreadable data sends a
   function that was then removed, so no address sits in the live code either); the first email
   arrived in the other account's INBOX (not spam) with the attachment and counts matching the
   live document. Triggers page shows exactly one `dailyBackup` and one `monthlyBackup`. The
-  first scheduled 5 pm run is still to be seen - check for it the next day.
+  scheduled run is confirmed: the 30 Nov 2026 email arrived at 5:04 PM.
 - **How it was decided:** the owner first asked for this email, then for a Drive folder keeping
   the last 10 files (older ones to "To be deleted") in his other account. A Drive folder needs
   a second script in the other account, because a file the Folio script creates is owned by
@@ -1098,6 +1100,67 @@ funds before sending; a missing address, missing file or unreadable data sends a
   the other account's storage is shared with its Drive (it was about two-thirds full on
   2026-11-27), and to sign into that account now and then: Google may delete a personal
   account after about two years with no sign-in.
+
+### The daily Excel (2026-12-01)
+
+The 5 pm email also carries `Folio-YYYY-MM-DD-HHmm.xlsx`, a plain-English workbook the owner
+asked for ("easy to read for a layman... 4 tabs: overview, stocks, mf, esops"):
+- **Overview** - Stocks, Mutual funds and Total (invested, value today, profit or loss in ₹
+  and %, today's change), exactly the app's Home scope; then, "kept outside the total, as in
+  the app": ESOPs (value after tax, profit after tax), HUF funds, private funds; then a note on
+  how many stock prices were fresh and that fund prices are the last published day's.
+- **Stocks** - one row per live holding (the app's `all()` order: largest first), with group,
+  shares, average buy price, invested, price today, value, P&L ₹/% and today's change; total.
+- **Mutual funds** - every fund with units, held by You/HUF/Private, latest price and its date;
+  total over the funds the app counts.
+- **ESOPs** - one row per exercised lot (grant, date it reached the demat, shares, exercise
+  price, value, gain, the lot's tax rate, tax and value after tax), the summary the ESOP tab
+  shows, and options still to vest by year.
+**How the numbers stay identical to the app - without running fetched code:** the relay holds a
+GENERATED copy of the app's own functions (the "app sums" block, `function xlApp_(...)`), written
+from `index.html` by `node tools/excel_sync.js` (names in `XL_FUNCS`, cut-out logic in
+`tools/excel_extract.js`). The relay runs that copy on the account file with the day's prices
+(relay `quotes_` for stocks and `ESOP_SYM`; mfapi `?startDate/endDate` for the last two NAVs).
+Nothing is fetched or evaluated at run time. **Why a copy, not a live fetch:** the first design
+fetched `index.html` from Pages and ran it with `new Function`; review pointed out that this
+runs GitHub-controlled code inside the Google account with full Drive and Mail access, so a
+compromised GitHub could reach everything there. The copy closes that, and keeps the Excel
+working even if GitHub is down. **The copy cannot drift:** `tools/excel_smoke.js` (a step in the
+release workflow) first fails if the block in `relay/Code.gs` differs from what `index.html`
+yields today - proven by changing one constant in the app, which blocked the release with the
+fix-it message - then runs the core on a made-up account. **When it fails:** run
+`node tools/excel_sync.js`, commit, and paste `relay/Code.gs` into the live editor (Cmd+S; no
+deployment needed - the daily trigger runs head). Rules the extraction relies on: each name in
+`XL_FUNCS` stays top-level as `function name(` or `const name=` at column 0, consts end with
+`;`, no template literals or quote/brace-bearing regexes inside them; a new helper they call
+must be added to `XL_FUNCS`. New app sections (e.g. the watchlist) are not in the Excel unless
+added on purpose. Real-data proof 2026-12-01: every stock row, both totals, HUF/private, the
+ESOP summary and every lot equal the app's own functions (max difference 0). Blind spot: in a
+browser unknown names resolve to the app's globals, so completeness is proven by the node smoke
+run, and only for the paths it exercises.
+**Missing prices are said, never shown as real figures:** a stock or fund with no fresh price
+keeps its last known price, shows no "today's change", and is marked "(last known price)"; the
+Overview says how many stocks and funds got fresh prices; a missing ESOP share price shows
+"price not available today" instead of zeros.
+**The file is written by hand** (`xlSheets_` -> `xlBook_` -> `Utilities.zip`, each part stored
+UTF-8 via `setDataFromString`): inline strings, a styles part built from the formats actually
+used (xf 0 is plain text, so cells typed in later look normal), rupees in Indian grouping chosen
+by size (`xlMoneyFmt_`; correct up to ₹99,99,99,999 - at ₹100 crore the grouping would read
+western), gains green and losses red, frozen header rows, landscape one-page-wide printing, no
+"NaN" (shown as "—"), control characters stripped. No SpreadsheetApp, so no new permission and
+nothing left in Drive. Checked by opening the sample in Microsoft Excel and exporting each tab to
+PDF; a layout change should repeat that (`node tools/excel_smoke.js <dir>`, zip the parts, open).
+**Live since 2026-12-01, 12:10 IST:** pasted into the editor (the live code had equalled the
+mirror apart from one blank line; the whole mirror, header comment included, is now the live
+code), `dailyBackup` run once from the editor: done in 4 s with no new permission prompt, the
+email reached the other account with both files, and the .xlsx opened in Gmail's viewer with
+all four tabs (16 of 16 stock prices and 11 of 11 fund prices fresh) - proof that
+`Utilities.zip` keeps the folder paths Excel needs.
+**Failure never blocks the backup:** if prices are too slow (over 2 minutes) or anything throws,
+the email still goes with the JSON, the subject gains "· no Excel today" and the body says why.
+**Sharing copy:** the shared zip's `relay/Code.gs` must have its app-sums block regenerated from
+the de-personalised `index.html` (`node tools/excel_sync.js <that index.html>` on the copy), so
+the recipient's ESOP ticker is theirs, not the owner's.
 
 ### Monthly off-Drive backup
 
@@ -1178,7 +1241,8 @@ shared copy only, the live app untouched: `BACKEND` set to `PASTE_YOUR_WEB_APP_U
 the owner's name -> `e.g. priya`; `ESOP_SYM` emptied with a "your employer's ticker" comment,
 and `esopSyms()` guarded so an empty ticker is never requested; the README line pointing at
 this file dropped. Rebuild it the same way after a release and grep the result for the
-owner's name, employer and `AKfycb` before handing it over.
+owner's name, employer and `AKfycb` before handing it over. Since 2026-12-01 also regenerate the shared
+`relay/Code.gs`'s app-sums block from the shared `index.html` (see *The daily Excel*).
 
 ## Release process
 

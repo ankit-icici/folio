@@ -26,6 +26,7 @@ jobs:
           python-version: "3.12"
       - run: pip install pillow
       - run: python tools/check_release.py
+      - run: node tools/excel_smoke.js
 
   package:
     needs: check

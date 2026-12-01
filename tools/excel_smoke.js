@@ -21,7 +21,8 @@ if (gs.slice(s0, s1 + END.length) !== fresh) {
 /* 2. run the core on a made-up account */
 const a = gs.indexOf('/* ==== excel core'), b = gs.indexOf('/* ==== end excel core ==== */');
 if (a < 0 || b < 0) { console.error('EXCEL GATE: excel core markers missing in relay/Code.gs'); process.exit(1); }
-const core = new Function(gs.slice(s0, s1 + END.length) + gs.slice(a, b) + '\nreturn {xlCalc_, xlSheets_, xlBook_};')();
+const core = new Function(gs.slice(s0, s1 + END.length) + gs.slice(a, b) + '\nreturn {xlApp_, xlCalc_, xlSheets_, xlBook_};')();
+const ES = core.xlApp_({}, {}, {}, {}).ESOP_SYM;   /* blank in a shared copy until its owner sets one */
 const doc = {
   stocks: {
     s1: {name: 'Infosys Ltd', symbol: 'INFY', pool: 'core', price: 1400, prevClose: 1390},
@@ -49,7 +50,8 @@ const doc = {
                  l2: {gid: 'g1', qty: 30, fmv: 1300, date: '2026-06-01', perq: 12000}}},
   savedAt: '2026-11-27T05:30:00.000Z'
 };
-const quotes = {INFY: {p: 1500, pc: 1480}, RELIANCE: {p: 2400, pc: 2450}, ICICIBANK: {p: 1600, pc: 1580}};
+const quotes = {INFY: {p: 1500, pc: 1480}, RELIANCE: {p: 2400, pc: 2450}};
+if (ES) quotes[ES] = {p: 1600, pc: 1580};
 const navs = {1: {nav: 125, prev: 124, date: '26-11-2026'}};
 
 let fail = 0;
@@ -62,7 +64,7 @@ ok(inf && inf.qty === 15 && Math.abs(inf.inv - 17000) < 1e-6, 'FIFO: 15 Infosys 
 ok(inf && inf.price === 1500 && Math.abs(inf.cur - 22500) < 1e-6, "today's price applied");
 ok(c.funds.length === 3 && c.funds[0].counted && c.funds[0].nav === 125, 'funds: closed one dropped, fresh NAV applied');
 ok(Math.abs(c.fundTot.cur - 12500) < 1e-6, 'fund total counts only your own fund');
-ok(c.esop && c.esop.lots.length === 2 && c.esop.price === 1600, 'ESOP lots priced');
+ok(c.esop && c.esop.lots.length === 2 && (!ES || c.esop.price === 1600), 'ESOP lots priced');
 const xyz = c.stocks.find(s => s.symbol === 'XYZ');
 ok(xyz && xyz.stale && xyz.day === 0, 'a stock with no fresh price shows no today\'s change');
 ok(c.fundsFresh === 1 && c.fundsLive === 3, 'fund price count');

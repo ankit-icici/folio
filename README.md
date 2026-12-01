@@ -38,6 +38,7 @@ A minimal, installable PWA for tracking a personal Indian portfolio end to end �
   - `POST {action:unregister}` — delete the account, its data, and its snapshots
   - `monthlyBackup()` / `setupMonthlyBackup()` — not endpoints but scheduled work: a time-driven trigger that emails the account JSON to the owner monthly
 - `sw.js` + `manifest.webmanifest` — installable, offline-capable shell
+- `tools/` — release checks (`check_release.py`, and `excel_smoke.js` for the daily Excel) and `excel_sync.js`, which refreshes the backend's copy of the app's sums
 - `CLAUDE.md` — architecture notes, release runbook, and hard-won gotchas for future work
 
 ### Positions vs history
@@ -69,5 +70,6 @@ Losing data should take deliberate effort, not a bad day:
 2. Fork this repo, put your `/exec` URL in the `BACKEND` constant in `index.html`, enable GitHub Pages.
 3. Share your Pages link — each person creates their own username + PIN.
 4. Optional but recommended: in the Apps Script editor, run `setupMonthlyBackup()` once to schedule the monthly backup email to yourself, and set the `daily_to` script property to an address on another Google account, then run `setupDailyBackup()` for the daily one.
+5. The daily Excel runs a copy of the app's own sums kept inside `relay/Code.gs`, so it always matches the app. Whenever you change `index.html` (for example your employer's NSE ticker in `ESOP_SYM`), run `node tools/excel_sync.js` and paste `relay/Code.gs` into the Apps Script editor again; `node tools/excel_smoke.js` fails while the two disagree.
 
 Note: PIN auth is meant for casual personal use among people you'd share the link with, not adversarial security. All portfolios reside in the host's Drive, so the host account owner can technically read them. Prices come from Yahoo Finance's NSE feed and can lag the exchange by seconds to minutes; this is not a trading terminal.

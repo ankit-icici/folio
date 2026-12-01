@@ -1234,15 +1234,20 @@ export read it), `applyDoc()` (restore), `docSummary()` (the preview), `docLosse
 
 The owner wanted a copy of the code to hand to others, with nothing of his in it. Built as a
 zip of `index.html`, `sw.js`, `manifest.webmanifest`, every icon (incl. the two
-`icon-maskable-*` since v97; rebuilt 2026-11-13), `relay/Code.gs` and
-`README.md` - **never this file**, which carries details of his portfolio. Changes in the
+`icon-maskable-*` since v97), `relay/Code.gs`, `README.md` and, since 2026-12-01, `tools/`
+(`check_release.py` and the three `excel_*.js`, which the README's setup steps use). Last rebuilt
+2026-12-01 at v100; the previous v96 copy went to the Trash - **never this file**, which carries details of his portfolio. Changes in the
 shared copy only, the live app untouched: `BACKEND` set to `PASTE_YOUR_WEB_APP_URL_HERE`
 (left as is, a recipient's data would land in the owner's Drive); the sign-in placeholder
 the owner's name -> `e.g. priya`; `ESOP_SYM` emptied with a "your employer's ticker" comment,
 and `esopSyms()` guarded so an empty ticker is never requested; the README line pointing at
 this file dropped. Rebuild it the same way after a release and grep the result for the
 owner's name, employer and `AKfycb` before handing it over. Since 2026-12-01 also regenerate the shared
-`relay/Code.gs`'s app-sums block from the shared `index.html` (see *The daily Excel*).
+`relay/Code.gs`'s app-sums block from the shared `index.html` (see *The daily Excel*). `tools/excel_smoke.js`
+reads the ticker from that block and skips the ESOP-price assertion when it is blank, so the
+shared copy's own checks pass (run both checks inside the copy before zipping). Test the copy by
+serving it on 127.0.0.1 and opening it in the owner's Chrome; the Claude app's built-in browser
+refuses the service worker on a local address, which is not a fault in the copy.
 
 ## Release process
 

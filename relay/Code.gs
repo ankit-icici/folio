@@ -361,8 +361,10 @@ function xlCalc_(doc, quotes, navs){
   var app = xlApp_(stocks, txns, meta, idx), stale = {};
   Object.keys(stocks).forEach(function(id){
     var s = stocks[id], v = s.symbol && quotes[s.symbol];
-    if (v && v.p > 0){ s.price = v.p; s.prevClose = v.pc || v.p; }
-    else { s.prevClose = s.price; stale[id] = 1; }
+    /* the app's own guard (applyQuotes): ignore a quote 25 times off the saved price */
+    var sane = v && v.p > 0 && (!s.price || (v.p < s.price*25 && v.p > s.price/25));
+    if (sane){ s.price = v.p; s.prevClose = v.pc || v.p; }
+    else { s.prevClose = s.price; stale[id] = s.price > 0 ? 'last' : 'none'; }
   });
   if (quotes[app.ESOP_SYM]) idx[app.ESOP_SYM] = quotes[app.ESOP_SYM];
   var F = (D.mf && D.mf.funds) || {}, fundsFresh = 0, fundsLive = 0;
@@ -385,7 +387,7 @@ function xlCalc_(doc, quotes, navs){
     })
     .sort(function(a,b){ return (b.counted-a.counted) || (a.who<b.who?-1:a.who>b.who?1:0) || (b.cur-a.cur); });
   var out = {
-    stocks: list.map(function(x){ return {name:x.s.name, stale:!!stale[x.id], symbol:x.s.symbol||'',
+    stocks: list.map(function(x){ return {name:x.s.name, stale:stale[x.id]||'', symbol:x.s.symbol||'',
       group: x.s.pool==='ipo' ? app.POOL2 : 'Core', qty:x.h.qty, avg:x.h.avg, inv:x.h.inv,
       price:x.s.price||0, cur:x.h.cur, pl:x.h.pl, plPct:x.h.plPct, day:x.h.day}; }),
     stockTot: st, fundTot: mt, funds: funds, huf: app.hufTotals(), priv: app.privTotals(),
@@ -508,25 +510,26 @@ function xlSheets_(c, when, savedAt){
   var H = function(t){ return {v:t, f:'h'}; };
   var note = function(t){ return [{v:t, f:'m'}]; };
   var ov = [[{v:'Folio · your portfolio', f:'t'}], note('Prices as of '+when+' (IST). Last change saved in Folio: '+savedAt+'.'), [],
-    [H('Part'), H('Invested'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H("Today's change")]];
+    [H('Part'), H('Invested'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H("Latest day's change")]];
   var st = c.stockTot, mt = c.fundTot, ti = st.inv+mt.inv, tc = st.cur+mt.cur;
   ov.push(['Stocks', M(st.inv), M(st.cur), M(st.pl,'n',true), P(st.plPct), M(st.day,'n',true)]);
   ov.push(['Mutual funds', M(mt.inv), M(mt.cur), M(mt.pl,'n',true), P(mt.plPct), M(mt.day,'n',true)]);
   ov.push([{v:'Total',f:'b'}, M(ti,'b'), M(tc,'b'), M(tc-ti,'b',true), P(ti>0?(tc-ti)/ti*100:0,'b'), M(st.day+mt.day,'b',true)]);
-  ov.push([]); ov.push([{v:'Kept outside the total above, as in the app', f:'b'}]);
-  ov.push([H('Part'), H('Invested'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H('')]);
+  if (c.esop || c.huf.cur > 0 || c.priv.cur > 0){
+    ov.push([]); ov.push([{v:'Kept outside the total above, as in the app', f:'b'}]);
+    ov.push([H('Part'), H('Invested'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H('')]); }
   if (c.esop && !(c.esop.price > 0)) ov.push(['ESOP shares', {v:'price not available today', f:'m'}]);
   else if (c.esop){ var S = c.esop.sum;
     ov.push(['ESOP shares (value after tax if sold today)', M(S.grantCost+S.perqTax), M(S.net), M(S.pat,'n',true),
       P(S.grantCost+S.perqTax>0 ? S.pat/(S.grantCost+S.perqTax)*100 : 0), '']); }
   if (c.huf.cur>0) ov.push(['Mutual funds held by the HUF', M(c.huf.inv), M(c.huf.cur), M(c.huf.cur-c.huf.inv,'n',true), P(c.huf.inv>0?(c.huf.cur-c.huf.inv)/c.huf.inv*100:0), '']);
   if (c.priv.cur>0) ov.push(['Private mutual funds', M(c.priv.inv), M(c.priv.cur), M(c.priv.cur-c.priv.inv,'n',true), P(c.priv.inv>0?(c.priv.cur-c.priv.inv)/c.priv.inv*100:0), '']);
-  ov.push([]); ov.push(note('Stock prices: today\'s for '+c.freshPrices+' of '+c.pricedStocks+' stocks; any other uses the last price Folio saw.'));
+  ov.push([]); ov.push(note('Stock prices: the latest trading day\'s close for '+c.freshPrices+' of '+c.pricedStocks+' stocks; any other uses the last price Folio saw.'));
   ov.push(note('Fund prices: the latest published for '+c.fundsFresh+' of '+c.fundsLive+' funds (funds publish once a day, so usually the previous working day\'s); any other uses the last price Folio saw.'));
 
   var sr = [[{v:'Stocks', f:'t'}], note('Prices as of '+when+' (IST). Largest holding first.'), [],
-    [H('Stock'), H('Symbol'), H('Group'), H('Shares'), H('Average buy price'), H('Invested'), H('Price today'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H("Today's change")]];
-  c.stocks.forEach(function(x){ sr.push([x.name+(x.stale?' (last known price)':''), x.symbol, x.group, {v:x.qty,k:'qty'}, {v:x.avg,k:'price'}, M(x.inv), {v:x.price,k:'price'}, M(x.cur), M(x.pl,'n',true), P(x.plPct), M(x.day,'n',true)]); });
+    [H('Stock'), H('Symbol'), H('Group'), H('Shares'), H('Average buy price'), H('Invested'), H('Price today'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H("Latest day's change")]];
+  c.stocks.forEach(function(x){ sr.push([x.name+(x.stale==='none'?' (no price yet)':x.stale?' (last known price)':''), x.symbol, x.group, {v:x.qty,k:'qty'}, {v:x.avg,k:'price'}, M(x.inv), {v:x.price,k:'price'}, M(x.cur), M(x.pl,'n',true), P(x.plPct), M(x.day,'n',true)]); });
   sr.push([{v:'Total',f:'b'}, '', '', '', '', M(st.inv,'b'), '', M(st.cur,'b'), M(st.pl,'b',true), P(st.plPct,'b'), M(st.day,'b',true)]);
 
   var fr = [[{v:'Mutual funds', f:'t'}], note('Funds held by the HUF and private funds are listed but kept out of the total, as in the app.'), [],
@@ -567,7 +570,10 @@ function xlSheets_(c, when, savedAt){
    No spreadsheet service is used, so no extra permission, and no code is fetched. */
 function excelBlob_(doc, stamp, when, saved, started){
   var syms = {}, S = doc.stocks || {};
-  Object.keys(S).forEach(function(id){ if (S[id].symbol) syms[S[id].symbol] = 1; });
+  var T = doc.txns || {}, net = {};   /* live holdings only, so the 60-symbol cap cannot bite */
+  Object.keys(T).forEach(function(k){ var t = T[k]; if (t.noLot) return;
+    net[t.stockId] = (net[t.stockId]||0) + (t.side==='buy' ? 1 : -1)*(+t.qty||0); });
+  Object.keys(S).forEach(function(id){ if (S[id].symbol && !S[id].closed && (net[id]||0) > 1e-9) syms[S[id].symbol] = 1; });
   var es = xlApp_({}, {}, {}, {}).ESOP_SYM;
   if (es && doc.esops) syms[es] = 1;
   var quotes = quotes_(Object.keys(syms).join(',')) || {};
@@ -648,7 +654,7 @@ function dailyBackup(){
           'This copy lives in a different one, so it survives losing that account. Every day\'s '+
           'email is a complete copy; the newest one holds your latest data.\n\n'+
           'To restore: open Folio, tap the gear, choose "Go back to an earlier version", then '+
-          '"Use a copy saved on my device instead", and paste the contents of the attached file.',
+          '"Use a copy saved on my device instead", and paste the contents of the attached .json file.',
     attachments: atts
   });
   return 'sent to the daily address at '+when;

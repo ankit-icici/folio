@@ -180,6 +180,272 @@ function setupMonthlyBackup(){
   return 'trigger installed: 1st of every month, about 7am IST';
 }
 
+/* ==== excel core (pure: no Google services; also run by tools/excel_smoke.js) ==== */
+/* The daily Excel uses the APP'S OWN sums, so the two can never disagree: the live
+   index.html is fetched, the functions below are cut out of it by name and run on the
+   account document with that day's prices. tools/check_release.py refuses any app release
+   that removes or renames one of them, and tools/excel_smoke.js runs the whole path. */
+var XL_FUNCS = ['ESOP_SYM','POOL2','today','plusYear','heldLong','stockTxns','dayNetOrder',
+  'holding','totals','LIVEQ','withHolding','all','mfunds','mfTotals','hufTotals','privTotals',
+  'mfCounted','mfPrivate','VEST','esopDefaults','esops','esopLotRate','esopLivePx','esopPx',
+  'esopPool','esopSummary','vestedBy','thisYear','esopLots','esopSaleTax','esopVesting'];
+
+/* cut one top-level `function name(...){...}` or `const name=...;` out of the app source */
+function xlGrab_(src, name){
+  var m = new RegExp('\\n(function '+name+'\\(|const '+name+'=)').exec(src);
+  if (!m) throw new Error('app function missing: '+name);
+  var i = m.index+1, isFn = m[1].charAt(0)==='f', depth = 0, opened = false, q = null;
+  for (var k=i; k<src.length; k++){
+    var c = src.charAt(k), n = src.charAt(k+1);
+    if (q){ if (c==='\\'){ k++; continue; } if (c===q) q=null; continue; }
+    if (c==='/' && n==='*'){ k = src.indexOf('*/',k+2)+1; continue; }
+    if (c==='/' && n==='/'){ k = src.indexOf('\n',k)-1; continue; }
+    if (c==='"'||c==="'"||c==='`'){ q=c; continue; }
+    if (c==='('||c==='{'||c==='['){ depth++; if (c==='{') opened=true; continue; }
+    if (c===')'||c==='}'||c===']'){ depth--; if (isFn && opened && depth===0 && c==='}') return src.slice(i,k+1); continue; }
+    if (!isFn && depth===0 && (c===';' || (c==='\n' && opened && src.charAt(k-1)==='}')))
+      return src.slice(i,k+1);
+  }
+  throw new Error('could not read app function: '+name);
+}
+
+/* run the app's sums on the document. quotes = {SYM:{p,pc}}, navs = {code:{nav,prev,date}} */
+function xlCalc_(html, doc, quotes, navs){
+  var code = XL_FUNCS.map(function(n){ return xlGrab_(html, n); }).join('\n');
+  var D = JSON.parse(JSON.stringify(doc));
+  var stocks = D.stocks||{}, txns = D.txns||{}, meta = {mf:D.mf, esops:D.esops}, idx = {};
+  var app = new Function('stocks','txns','meta','idx', code+
+    '\nreturn {ESOP_SYM:ESOP_SYM,POOL2:POOL2,all:all,totals:totals,mfunds:mfunds,mfTotals:mfTotals,'+
+    'hufTotals:hufTotals,privTotals:privTotals,mfCounted:mfCounted,mfPrivate:mfPrivate,esops:esops,'+
+    'esopLots:esopLots,esopSummary:esopSummary,esopVesting:esopVesting,esopOn:function(){'+
+    'var e=meta.esops||{};return Object.keys(e.lots||{}).length||Object.keys(e.grants||{}).length;}};')
+    (stocks, txns, meta, idx);
+  Object.keys(stocks).forEach(function(id){
+    var s = stocks[id], v = s.symbol && quotes[s.symbol];
+    if (v && v.p > 0){ s.price = v.p; s.prevClose = v.pc || v.p; }
+  });
+  if (quotes[app.ESOP_SYM]) idx[app.ESOP_SYM] = quotes[app.ESOP_SYM];
+  var F = (D.mf && D.mf.funds) || {};
+  Object.keys(F).forEach(function(id){
+    var f = F[id], v = f.code && navs[f.code];
+    if (v && v.nav > 0){ f.nav = v.nav; f.navDate = v.date; if (v.prev > 0) f.prevNav = v.prev; }
+  });
+  var list = app.all(), st = app.totals(list), mt = app.mfTotals();
+  var fresh = list.filter(function(x){ var v = x.s.symbol && quotes[x.s.symbol]; return v && v.p > 0; }).length;
+  var priced = list.length;
+  var funds = Object.keys(F).map(function(id){ return F[id]; })
+    .filter(function(f){ return (+f.units||0) > 0; })
+    .map(function(f){
+      var u = +f.units||0, nav = +f.nav||0, inv = +f.inv||0, cur = u*nav;
+      return {name:f.name, who: f.priv ? 'Private' : (f.who==='HUF' ? 'HUF' : 'You'),
+        counted: app.mfCounted(f), units:u, inv:inv, nav:nav, navDate:f.navDate||'', cur:cur,
+        pl:cur-inv, plPct: inv>0 ? (cur-inv)/inv*100 : 0};
+    })
+    .sort(function(a,b){ return (b.counted-a.counted) || (a.who<b.who?-1:a.who>b.who?1:0) || (b.cur-a.cur); });
+  var out = {
+    stocks: list.map(function(x){ return {name:x.s.name, symbol:x.s.symbol||'',
+      group: x.s.pool==='ipo' ? app.POOL2 : 'Core', qty:x.h.qty, avg:x.h.avg, inv:x.h.inv,
+      price:x.s.price||0, cur:x.h.cur, pl:x.h.pl, plPct:x.h.plPct, day:x.h.day}; }),
+    stockTot: st, fundTot: mt, funds: funds, huf: app.hufTotals(), priv: app.privTotals(),
+    freshPrices: fresh, pricedStocks: priced, esop: null
+  };
+  if (app.esopOn()){
+    var E = app.esops(), S = app.esopSummary(), V = app.esopVesting();
+    out.esop = {sum:S, lots: app.esopLots().map(function(r){ return {year:r.year, date:r.date,
+      qty:r.qty, fmv:r.fmv, value:r.value, gain:r.gain, rate:r.rate, tax:r.tax, net:r.net}; }),
+      price:S.cmp, vest: Object.keys(V).sort().map(function(y){ return {year:+y, qty:V[y].q}; }),
+      taxCg:E.taxCg, taxLt:E.taxLt};
+  }
+  return out;
+}
+
+/* ---- a small .xlsx writer: inline strings, styles collected as they are used ---- */
+function xlEsc_(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+var XL_FMT = {
+  text: 0, int: '#,##0', units: '#,##0.000', price: '"₹"#,##0.00', pct: '+0.0"%";-0.0"%";0.0"%"',
+  m3: '"₹"#,##0', m5: '"₹"#\\,##\\,##0', m7: '"₹"#\\,##\\,##\\,##0'
+};
+/* rupees in the Indian way (12,34,567): the grouping a format can show depends on size */
+function xlMoneyFmt_(v){ var a = Math.abs(v); return a>=1e7 ? 'm7' : (a>=1e5 ? 'm5' : 'm3'); }
+function xlBook_(sheets){
+  var fmts = [], xfs = [], xfKey = {};
+  function style(fmt, font){
+    var key = fmt+'|'+font;
+    if (xfKey[key] == null){
+      var code = XL_FMT[fmt], id = 0;
+      if (code){ var j = fmts.indexOf(code); if (j<0){ fmts.push(code); j = fmts.length-1; } id = 164+j; }
+      xfs.push({fmt:id, font:font}); xfKey[key] = xfs.length-1;
+    }
+    return xfKey[key];
+  }
+  var FONTS = {n:0, b:1, g:2, r:3, m:4, t:5, h:1};
+  function col(n){ var s=''; n++; while(n>0){ var r=(n-1)%26; s=String.fromCharCode(65+r)+s; n=Math.floor((n-1)/26); } return s; }
+  var files = {};
+  sheets.forEach(function(sh, si){
+    var rows = sh.rows.map(function(r, ri){
+      return '<row r="'+(ri+1)+'">'+r.map(function(c, ci){
+        if (c==null || c==='') return '';
+        if (typeof c !== 'object') c = {v:c};
+        var ref = col(ci)+(ri+1), font = c.f || 'n';
+        if (typeof c.v === 'number' && isFinite(c.v)){
+          var fmt = c.k==='money' ? xlMoneyFmt_(c.v) : (!c.k || c.k==='qty') ? (Math.abs(c.v-Math.round(c.v))<1e-9 ? 'int' : 'units') : c.k;
+          if (c.sign) font = c.v > 0 ? 'g' : (c.v < 0 ? 'r' : font);
+          return '<c r="'+ref+'" s="'+style(fmt,font)+'"><v>'+c.v+'</v></c>';
+        }
+        return '<c r="'+ref+'" s="'+style('text',font)+'" t="inlineStr"><is><t xml:space="preserve">'+xlEsc_(c.v)+'</t></is></c>';
+      }).join('')+'</row>';
+    }).join('');
+    var cols = '<cols>'+sh.widths.map(function(w,i){ return '<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w+'" customWidth="1"/>'; }).join('')+'</cols>';
+    var pane = sh.freeze ? '<pane ySplit="'+sh.freeze+'" topLeftCell="A'+(sh.freeze+1)+'" activePane="bottomLeft" state="frozen"/>' : '';
+    files['xl/worksheets/sheet'+(si+1)+'.xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+      '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"'+(si===0?' tabSelected="1"':'')+'>'+pane+'</sheetView></sheetViews>'+
+      cols+'<sheetData>'+rows+'</sheetData>'+
+      '<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>'+
+      '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>';
+  });
+  var fontXml = ['<font><sz val="11"/><name val="Calibri"/></font>',
+    '<font><b/><sz val="11"/><name val="Calibri"/></font>',
+    '<font><sz val="11"/><color rgb="FF177E52"/><name val="Calibri"/></font>',
+    '<font><sz val="11"/><color rgb="FFC4423D"/><name val="Calibri"/></font>',
+    '<font><sz val="10"/><color rgb="FF7A7A7A"/><name val="Calibri"/></font>',
+    '<font><b/><sz val="15"/><name val="Calibri"/></font>'];
+  files['xl/styles.xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    (fmts.length ? '<numFmts count="'+fmts.length+'">'+fmts.map(function(c,j){ return '<numFmt numFmtId="'+(164+j)+'" formatCode="'+xlEsc_(c)+'"/>'; }).join('')+'</numFmts>' : '')+
+    '<fonts count="'+fontXml.length+'">'+fontXml.join('')+'</fonts>'+
+    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'+
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFEFEDE6"/><bgColor indexed="64"/></patternFill></fill></fills>'+
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'+
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'+
+    '<cellXfs count="'+xfs.length+'">'+xfs.map(function(x){
+      var fill = x.font==='h' ? 2 : 0;
+      return '<xf numFmtId="'+x.fmt+'" fontId="'+FONTS[x.font]+'" fillId="'+fill+'" borderId="0" xfId="0"'+
+        (x.fmt?' applyNumberFormat="1"':'')+' applyFont="1"'+(fill?' applyFill="1"':'')+
+        ' applyAlignment="1"><alignment vertical="center"'+(x.font==='h'?' horizontal="center" wrapText="1"':'')+
+        (!x.fmt&&x.font!=='h'&&x.font!=='m'&&x.font!=='t'?' wrapText="1"':'')+'/></xf>'; }).join('')+'</cellXfs>'+
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+  files['xl/workbook.xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+
+    sheets.map(function(sh,i){ return '<sheet name="'+xlEsc_(sh.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>'; }).join('')+'</sheets></workbook>';
+  files['xl/_rels/workbook.xml.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+
+    sheets.map(function(sh,i){ return '<Relationship Id="rId'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>'; }).join('')+
+    '<Relationship Id="rId'+(sheets.length+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+  files['_rels/.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+  files['[Content_Types].xml'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'+
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'+
+    '<Default Extension="xml" ContentType="application/xml"/>'+
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+
+    sheets.map(function(sh,i){ return '<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'; }).join('')+
+    '</Types>';
+  return files;
+}
+
+/* "2025-05-01" or "01-05-2025" -> "1 May 2025" */
+function xlDate_(d){
+  var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d||'') || null, y, mo, da;
+  if (m){ y=m[1]; mo=+m[2]; da=+m[3]; }
+  else { m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(d||''); if (!m) return d||''; y=m[3]; mo=+m[2]; da=+m[1]; }
+  return da+' '+['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][mo-1]+' '+y;
+}
+function xlRupee_(v){ var p = String(Math.round(v)), l = p.slice(-3), r = p.slice(0,-3);
+  return '\u20b9'+(r ? r.replace(/\B(?=(\d{2})+(?!\d))/g, ',')+','+l : l); }
+/* the four tabs, in plain words. `when` is the time the prices were taken (IST text) */
+function xlSheets_(c, when, savedAt){
+  var M = function(v, f, sign){ return {v:v, k:'money', f:f, sign:sign}; };
+  var P = function(v, f){ return {v:v, k:'pct', f:f, sign:true}; };
+  var H = function(t){ return {v:t, f:'h'}; };
+  var note = function(t){ return [{v:t, f:'m'}]; };
+  var ov = [[{v:'Folio · your portfolio', f:'t'}], note('Prices as of '+when+' (IST). Last change saved in Folio: '+savedAt+'.'), [],
+    [H('Part'), H('Invested'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H("Today's change")]];
+  var st = c.stockTot, mt = c.fundTot, ti = st.inv+mt.inv, tc = st.cur+mt.cur;
+  ov.push(['Stocks', M(st.inv), M(st.cur), M(st.pl,'n',true), P(st.plPct), M(st.day,'n',true)]);
+  ov.push(['Mutual funds', M(mt.inv), M(mt.cur), M(mt.pl,'n',true), P(mt.plPct), M(mt.day,'n',true)]);
+  ov.push([{v:'Total',f:'b'}, M(ti,'b'), M(tc,'b'), M(tc-ti,'b',true), P(ti>0?(tc-ti)/ti*100:0,'b'), M(st.day+mt.day,'b',true)]);
+  ov.push([]); ov.push([{v:'Kept outside the total above, as in the app', f:'b'}]);
+  ov.push([H('Part'), H('Invested'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H('')]);
+  if (c.esop){ var S = c.esop.sum;
+    ov.push(['ESOP shares (value after tax if sold today)', M(S.grantCost+S.perqTax), M(S.net), M(S.pat,'n',true),
+      P(S.grantCost+S.perqTax>0 ? S.pat/(S.grantCost+S.perqTax)*100 : 0), '']); }
+  if (c.huf.cur>0) ov.push(['Mutual funds held by the HUF', M(c.huf.inv), M(c.huf.cur), M(c.huf.cur-c.huf.inv,'n',true), P(c.huf.inv>0?(c.huf.cur-c.huf.inv)/c.huf.inv*100:0), '']);
+  if (c.priv.cur>0) ov.push(['Private mutual funds', M(c.priv.inv), M(c.priv.cur), M(c.priv.cur-c.priv.inv,'n',true), P(c.priv.inv>0?(c.priv.cur-c.priv.inv)/c.priv.inv*100:0), '']);
+  ov.push([]); ov.push(note('Stock prices: today\'s for '+c.freshPrices+' of '+c.pricedStocks+' stocks; any other uses the last price Folio saw.'));
+  ov.push(note('Mutual fund prices are published once a day, so they are usually the previous working day\'s.'));
+
+  var sr = [[{v:'Stocks', f:'t'}], note('Prices as of '+when+' (IST). Largest holding first.'), [],
+    [H('Stock'), H('Symbol'), H('Group'), H('Shares'), H('Average buy price'), H('Invested'), H('Price today'), H('Value today'), H('Profit or loss'), H('Profit or loss %'), H("Today's change")]];
+  c.stocks.forEach(function(x){ sr.push([x.name, x.symbol, x.group, {v:x.qty,k:'qty'}, {v:x.avg,k:'price'}, M(x.inv), {v:x.price,k:'price'}, M(x.cur), M(x.pl,'n',true), P(x.plPct), M(x.day,'n',true)]); });
+  sr.push([{v:'Total',f:'b'}, '', '', '', '', M(st.inv,'b'), '', M(st.cur,'b'), M(st.pl,'b',true), P(st.plPct,'b'), M(st.day,'b',true)]);
+
+  var fr = [[{v:'Mutual funds', f:'t'}], note('Funds held by the HUF and private funds are listed but kept out of the total, as in the app.'), [],
+    [H('Fund'), H('Held by'), H('Units'), H('Invested'), H('Latest price'), H('Price date'), H('Value today'), H('Profit or loss'), H('Profit or loss %')]];
+  c.funds.forEach(function(f){ fr.push([f.name, f.who, {v:f.units,k:'qty'}, M(f.inv), {v:f.nav,k:'price'}, xlDate_(f.navDate), M(f.cur), M(f.pl,'n',true), P(f.plPct)]); });
+  fr.push([{v:'Total (your funds in the total)',f:'b'}, '', '', M(mt.inv,'b'), '', '', M(mt.cur,'b'), M(mt.pl,'b',true), P(mt.plPct,'b')]);
+
+  var er = [[{v:'ESOPs', f:'t'}]];
+  if (!c.esop) er.push(note('No ESOPs recorded.'));
+  else {
+    var E = c.esop, S2 = E.sum;
+    er.push(note('Price today '+xlRupee_(S2.cmp||0)+' ('+when+' IST). Tax on a sale: '+E.taxCg+'% if held up to a year in the demat, '+E.taxLt+'% after that.'));
+    er.push([]);
+    er.push([H('Grant'), H('Reached demat on'), H('Shares'), H('Exercise price'), H('Value today'), H('Gain since exercise'), H('Tax rate'), H('Tax if sold today'), H('Value after tax')]);
+    E.lots.forEach(function(l){ er.push([String(l.year), l.date ? xlDate_(l.date) : 'not set', {v:l.qty,k:'qty'}, {v:l.fmv,k:'price'}, M(l.value), M(l.gain,'n',true), l.rate+'%', M(l.tax), M(l.net)]); });
+    er.push([]);
+    er.push([H('Summary'), H('')]);
+    er.push(['Shares held', {v:S2.qty,k:'qty'}]);
+    er.push(['Value today', M(S2.value)]);
+    er.push(['Tax if all sold today (after setting off any losses)', M(S2.cgTax)]);
+    er.push([{v:'Value after tax',f:'b'}, M(S2.net,'b')]);
+    er.push(['Paid to get them (grant price + tax paid at exercise)', M(S2.grantCost+S2.perqTax)]);
+    er.push([{v:'Profit after tax',f:'b'}, M(S2.pat,'b',true)]);
+    if (E.vest.length){ er.push([]); er.push([H('Still to vest'), H('Options')]);
+      E.vest.forEach(function(v){ er.push([String(v.year), {v:v.qty,k:'qty'}]); }); }
+  }
+  return [
+    {name:'Overview', rows:ov, widths:[44,16,16,16,16,16], freeze:4},
+    {name:'Stocks', rows:sr, widths:[34,14,12,10,16,16,14,16,16,14,16], freeze:4},
+    {name:'Mutual funds', rows:fr, widths:[52,10,12,16,14,14,16,16,14], freeze:4},
+    {name:'ESOPs', rows:er, widths:[44,18,10,15,16,18,10,16,16], freeze:c.esop?4:0}
+  ];
+}
+/* ==== end excel core ==== */
+
+/* The daily Excel: fetch the live app (for its sums) and the day's prices, run the excel core,
+   and zip the parts into an .xlsx. No spreadsheet service is used, so no extra permission. */
+var XL_APP_URL = 'https://ankit-icici.github.io/folio/index.html';
+function excelBlob_(doc, stamp, when, saved){
+  var r = UrlFetchApp.fetch(XL_APP_URL+'?x='+Date.now(), {muteHttpExceptions:true});
+  if (r.getResponseCode() !== 200) throw new Error('the app could not be read ('+r.getResponseCode()+')');
+  var html = r.getContentText();
+  var syms = {}, S = doc.stocks || {};
+  Object.keys(S).forEach(function(id){ if (S[id].symbol) syms[S[id].symbol] = 1; });
+  var es = /\nconst ESOP_SYM="([^"]*)"/.exec(html);
+  if (es && es[1] && doc.esops) syms[es[1]] = 1;
+  var quotes = quotes_(Object.keys(syms).join(',')) || {};
+  var F = (doc.mf && doc.mf.funds) || {}, codes = [], navs = {};
+  Object.keys(F).forEach(function(id){ var f = F[id];
+    if (f.code && (+f.units||0) > 0 && codes.indexOf(f.code) < 0) codes.push(f.code); });
+  var day = function(ms){ return Utilities.formatDate(new Date(ms), 'Asia/Kolkata', 'yyyy-MM-dd'); };
+  if (codes.length){
+    var rs = UrlFetchApp.fetchAll(codes.map(function(c){ return {url:'https://api.mfapi.in/mf/'+c+
+      '?startDate='+day(Date.now()-14*864e5)+'&endDate='+day(Date.now()), muteHttpExceptions:true}; }));
+    rs.forEach(function(res, i){ try {
+      var d = JSON.parse(res.getContentText()).data || [];
+      if (d[0]) navs[codes[i]] = {nav:parseFloat(d[0].nav), prev: d[1] ? parseFloat(d[1].nav) : 0, date:d[0].date};
+    } catch(e){} });
+  }
+  var files = xlBook_(xlSheets_(xlCalc_(html, doc, quotes, navs), when, saved));
+  var blobs = Object.keys(files).map(function(k){ return Utilities.newBlob(files[k], 'application/xml', k); });
+  return Utilities.zip(blobs, 'Folio-'+stamp+'.xlsx')
+    .setContentType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+}
+
 /* ---- daily backup email to a second Google account (2026-11-27) -------------
    Every day at about 5 pm IST the whole account file is emailed, as an attachment, to an
    address on a DIFFERENT Google account. The live file, the daily snapshots, the monthly
@@ -197,7 +463,7 @@ function dailyBackup(){
   var now = new Date();
   var when = Utilities.formatDate(now, 'Asia/Kolkata', 'd MMM yyyy, h:mm a');
   var stamp = Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy-MM-dd-HHmm');
-  var atts = [], lines = [], bad = [];
+  var atts = [], lines = [], bad = [], xlNote = '';
   for (var i=0;i<names.length;i++){
     var h = props_().getProperty('u:'+names[i]);
     var ff = h ? fileFor_(h) : {};
@@ -206,6 +472,9 @@ function dailyBackup(){
     try { d = JSON.parse(txt); } catch(e){}
     if (!d || !(count_(d,'stocks') || count_(d,'mf','funds'))) { bad.push(names[i]+': data file unreadable or empty'); continue; }
     atts.push(Utilities.newBlob(txt, 'application/json', 'Folio-daily-'+stamp+'.json'));
+    var savedTxt = d.savedAt&&!isNaN(new Date(d.savedAt)) ? Utilities.formatDate(new Date(d.savedAt),'Asia/Kolkata','d MMM yyyy, h:mm a') : 'unknown';
+    try { atts.unshift(excelBlob_(d, stamp, when, savedTxt)); }
+    catch (e) { xlNote = 'The Excel copy could not be made today ('+e.message+'). The backup file is attached as usual.'; }
     lines.push(count_(d,'stocks')+' stocks, '+count_(d,'txns')+' transactions, '+
                count_(d,'mf','funds')+' funds, '+count_(d,'mf','txs')+' fund transactions, '+
                count_(d,'esops','grants')+' ESOP grants, '+count_(d,'watch')+' on the watchlist.\n'+
@@ -226,8 +495,10 @@ function dailyBackup(){
   }
   MailApp.sendEmail({
     to: to,
-    subject: 'Folio backup · '+when,
-    body: 'Your Folio data as of '+when+' (IST) is attached.\n\n'+lines.join('\n')+
+    subject: 'Folio backup · '+when+(xlNote ? ' · no Excel today' : ''),
+    body: 'Your Folio data as of '+when+' (IST) is attached:\n'+
+          (xlNote ? xlNote+'\n' : '- Folio-'+stamp+'.xlsx: easy to read (Overview, Stocks, Mutual funds, ESOPs), with today\'s prices.\n')+
+          '- Folio-daily-'+stamp+'.json: the full backup Folio restores from.\n\n'+lines.join('\n')+
           '\n\nWhy this email exists: everything else Folio keeps sits in one Google account. '+
           'This copy lives in a different one, so it survives losing that account. Every day\'s '+
           'email is a complete copy; the newest one holds your latest data.\n\n'+

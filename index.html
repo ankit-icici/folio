@@ -135,6 +135,7 @@ header{display:flex;align-items:center;justify-content:space-between;padding:cal
 .hrow .hrn b{display:block;font-size:15px;font-weight:600}
 .hrow .hrn span{display:block;margin-top:2px;font-size:11px;font-weight:600}
 .hrow .chev{flex:none;color:var(--faint);font-size:19px;line-height:1}
+.hrow.htot{border-color:var(--gold);background:var(--gold-soft);box-shadow:none;padding-right:34px}
 .est.nolink{pointer-events:none}
 .mfc .chead .t{font-size:13.5px;white-space:normal;line-height:1.3}
 
@@ -248,6 +249,9 @@ header{display:flex;align-items:center;justify-content:space-between;padding:cal
 .ftot .ft1 b{font-size:19px;font-weight:600;color:var(--ink)}
 .ftot .ft2{display:flex;align-items:baseline;gap:6px;margin-top:5px;font-size:11.5px;color:var(--muted)}
 .ftot .ft2 .linky{margin-left:auto;font-size:10px;letter-spacing:.1em;text-transform:uppercase}
+.ftot .ftl{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:10px;padding-top:9px;border-top:1px solid var(--line2);font-size:12.5px;color:var(--muted)}
+.ftot .ftl b{font-size:16px;font-weight:600;color:var(--ink)}
+.ftot .ftl2{margin-top:3px;font-size:11.5px;color:var(--muted);text-align:right}
 .frow .m{width:84px;font-size:13px;font-weight:600}
 .frow .bar{flex:1;height:4px;border-radius:2px;background:var(--line2);overflow:hidden;position:relative}
 .frow .bar i{position:absolute;top:0;bottom:0;border-radius:2px}
@@ -264,6 +268,13 @@ header{display:flex;align-items:center;justify-content:space-between;padding:cal
 .fn .tag{flex:none}
 .fs{font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fa{font-size:13.5px;font-weight:500;white-space:nowrap;text-align:right}
+.lf{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:6px;font-size:11.5px;color:var(--muted)}
+.lf b{font-weight:600;color:var(--ink)} .lf b.gain{color:var(--gain)} .lf b.loss{color:var(--loss)}
+.lf2{margin-top:2px;font-size:11px;color:var(--faint);text-align:right} .lf2 b{font-weight:500;color:var(--muted)}
+/* inside a list row (.el) spans and b are block by default - keep these figures on one line */
+.el .lf span,.el .lf b,.el .lf2 b{display:inline;margin-top:0;font-size:inherit;overflow:visible;white-space:normal}
+.el .lf b,.el .lf2 b{white-space:nowrap}
+.el .lf>span{display:block;flex:none} .el .lf>span:last-child{flex:0 1 auto;text-align:right}
 .tag{font-size:9px;font-weight:700;letter-spacing:.07em;padding:2px 5px;border-radius:4px}
 .tag.b{background:var(--gold-soft);color:var(--gold)}
 .tag.s{background:var(--gain-bg);color:var(--gain)}
@@ -460,7 +471,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v100";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v101";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false;
 
 /* ---------- utils ---------- */
@@ -1946,10 +1957,41 @@ function homeHTML(t){
     'the long nor the short term figure. Those units were already there when the holding came '+
     'into the app, with no purchase date behind them, so how long you had held them isn’t on '+
     'record — and putting them in the wrong half would be worse than leaving them out.');
+  /* v101 (owner asked 2026-12-03, "so i get complete picture of my portfolio"): what the
+     headline leaves out, each on its own row under its own rule - HUF and private funds
+     never join the total above, ESOPs count at their value after tax (the ESOP tab's own
+     figure, cost = grant price + tax paid at exercise) - then all five added together.
+     Nothing here feeds the hero, the CAGR or any other total. */
+  const extra=[], E=!isGuest()&&esopOn()?esopSummary():null, P=privTotals(), H={inv:0,cur:0};
+  for(const f of Object.values(mfunds())) if(f.who==="HUF"&&!mfPrivate(f)){   /* as Portfolio groups them */
+    H.inv+=+f.inv||0; H.cur+=(+f.units||0)*(+f.nav||0); }
+  const nH=Object.values(mfunds()).filter(f=>f.who==="HUF"&&!mfPrivate(f)&&(+f.units||0)>0).length;
+  const nP=Object.values(mfunds()).filter(f=>mfPrivate(f)&&(+f.units||0)>0).length;
+  let aInv=t.inv+m.inv, aCur=t.cur+m.cur, aGap=false;
+  if(E&&E.qty>0){
+    const cost=E.grantCost+E.perqTax;
+    if(E.cmp>0){ extra.push(row("esop","ESOPs",E.net,E.pat,cost>0?E.pat/cost*100:0,"value after tax"));
+      aInv+=cost; aCur+=E.net; }
+    else{ aGap=true;
+      extra.push('<button class="hrow" data-go="esop"><div class="hl"><b>ESOPs</b><span>share price not available right now</span></div>'+
+        '<div class="hrn"><b class="mono">—</b></div><span class="chev">›</span></button>'); }
+  }
+  if(nH){ extra.push(row("mf","HUF mutual funds",H.cur,H.cur-H.inv,H.inv>0?(H.cur-H.inv)/H.inv*100:0,
+      nH+" fund"+(nH===1?"":"s")+" · held by the HUF")); aInv+=H.inv; aCur+=H.cur; }
+  if(nP){ extra.push(row("mf","Private mutual funds",P.cur,P.cur-P.inv,P.inv>0?(P.cur-P.inv)/P.inv*100:0,
+      nP+" fund"+(nP===1?"":"s")+" · kept private")); aInv+=P.inv; aCur+=P.cur; }
+  const aPl=aCur-aInv;
   return '<div class="hlist">'+
     row("stocks","Stocks",t.cur,t.pl,t.plPct,nStocks+" holdings · live NSE prices")+
     row("mf","Mutual funds",m.cur,m.pl,m.plPct,nFunds?nFunds+" funds · NAV updates daily":"tap to add funds")+
     '</div>'+
+    (extra.length?'<div class="secthead">Kept outside the total above</div>'+
+      '<div class="hlist">'+extra.join("")+
+      '<div class="hrow htot"><div class="hl"><b>Everything together</b>'+
+        '<span>'+(aGap?'ESOPs left out: no price yet':E&&E.qty>0?'ESOPs after tax':'all of the above')+'</span></div>'+
+      '<div class="hrn"><b class="mono">'+kabs(aCur)+'</b>'+
+        '<span class="mono '+cls(aPl)+'">'+skfmt(aPl)+' ('+spct(aInv>0?aPl/aInv*100:0)+')</span></div></div>'+
+      '</div>':"")+
     notes.map(x=>'<p class="hint" style="padding:0 4px">'+x+'</p>').join("");
 }
 
@@ -2074,14 +2116,30 @@ function mfTxOnlyHTML(){
     .sort((a,b)=>a[1].date<b[1].date?1:-1);
   let inn=0,out=0;
   for(const [,t] of rows){ if(t.kind==="out") out+=+t.amt||0; else inn+=+t.amt||0; }
+  /* v101: what the deposits in view have become, fund by fund (see mfLumpFate) */
+  const fates={}; let dIn=0,dNow=0,dSkip=0,dWait=false;
+  for(const [id,t] of rows){
+    if(t.kind!=="in") continue;
+    if(!(t.fid in fates)) fates[t.fid]=mfLumpFate(t.fid);
+    const fr=fates[t.fid], z=fr&&fr.fate&&fr.fate[id];
+    if(fr&&fr.wait) dWait=true;
+    if(z){ dIn+=+t.amt||0; dNow+=z.became; } else dSkip++;
+  }
+  if(dWait) mfWarmLump();
+  const dG=dNow-dIn;
   return '<div class="secthead rh">Lumpsum in & out'+
     '<button class="linky" data-mfadd="tx">Add entry</button></div>'+mfChipsHTML()+
     ((inn||out)?'<div class="ftot"><div class="ft1"><span>'+rows.length+' entr'+(rows.length===1?"y":"ies")+'</span>'+
       '<b class="mono '+cls(out-inn)+'">'+smoney(out-inn)+'</b></div>'+
-    '<div class="ft2"><span class="mono">−'+rupee(inn)+'</span> put in · <span class="mono gain">+'+rupee(out)+'</span> taken out</div></div>':"")+
+    '<div class="ft2"><span class="mono">−'+rupee(inn)+'</span> put in · <span class="mono gain">+'+rupee(out)+'</span> taken out</div>'+
+    (inn&&(dIn||dWait)?'<div class="ftl"><span>Your lumpsums have become</span><b class="mono">'+(dIn?rupee(dNow):'…')+'</b></div>'+
+      (dIn?'<div class="ftl2"><span class="mono '+cls(dG)+'">'+smoney(dG)+' ('+spct(dG/dIn*100)+')</span> on <span class="mono">'+rupee(dIn)+'</span> put in</div>'
+          :'<div class="ftl2">fetching prices…</div>')+
+      (dSkip&&dIn?'<div class="ftl2">'+dSkip+' more lumpsum'+(dSkip===1?" is":"s are")+' not in this yet — see '+(dSkip===1?"its line":"their lines")+' below.</div>':""):"")+
+    '</div>':"")+
     (rows.length?'<div class="elist">'+rows.map(([id,t])=>
       '<button class="ertop" data-mftx="'+id+'" style="padding:10px 16px">'+
-        '<div class="el">'+mfTxRow(t,true)+'</div><div class="er2"><i>›</i></div></button>').join("")+'</div>'
+        '<div class="el">'+mfTxRow(t,true)+(t.kind==="in"?mfLumpLine({...t,_id:id},fates[t.fid]):"")+'</div><div class="er2"><i>›</i></div></button>').join("")+'</div>'
     :'<p class="hint">Nothing in this period.</p>');
 }
 
@@ -2299,6 +2357,93 @@ function mfFifo(fid){
   const tol=0.25+(+f.units||0)*5e-3+list.length*0.01;
   const ok=!broken&&Math.abs(endU-(+f.units||0))<=tol;
   return {res,ok,wait};
+}
+/* What each lumpsum deposit has BECOME (v101, owner asked 2026-12-03: "right now i dont see
+   what my amount has become - it would have decreased or increased"). The same FIFO walk as
+   mfFifo - same pricing, same honesty gates - except that every purchase lot remembers the
+   deposit (`in` tx) it came from. For each deposit that gives the units still held from it,
+   valued at today's NAV, and the money already taken out of it (the units later redemptions,
+   SWP or lumpsum, consumed, at those redemptions' own NAVs). became = held value + taken out.
+   The second half is the point: a deposit that was later redeemed in full would otherwise
+   be shown a "value today" it no longer has.
+   Kept apart from mfFifo on purpose - that one is proven against the registrar and this
+   changes nothing it returns. null = this fund's records cannot say (a price the feed does
+   not have, a redemption the lots cannot cover, or a replay that does not end on the fund's
+   units); {wait:true} = only a price download (or today's NAV) is missing; {nofeed:true} = the
+   fund has no scheme code, so there is no price history to value its entries with. An entry
+   dated after today makes the fund unanswerable (null) rather than "waiting": no download can
+   ever cover a future date, and waiting on one would re-download for ever. */
+function mfLumpFate(fid){
+  const f=mfunds()[fid]; if(!f) return null;
+  const list=Object.entries(mfTxs()).filter(([,t])=>t.fid===fid&&t.date)
+    .sort((a,b)=>a[1].date<b[1].date?-1:a[1].date>b[1].date?1:0);
+  const lots=[],fate={};
+  for(const [id,t] of list){
+    const amt=+t.amt||0; if(!(amt>0)) continue;
+    if(t.date>today()) return null;
+    const sell=t.kind==="swp"||t.kind==="out";
+    const nav=+t.nav>0?+t.nav:(f.code?mfNavCached(f.code,t.date):null);
+    if(!(nav>0)) return !f.code?{nofeed:true}:!mfNavCovers(f.code,t.date)?{wait:true}:null;
+    const u=amt/nav;
+    if(!sell){ lots.push({q:u,id}); if(t.kind==="in") fate[id]={held:u,out:0,last:""}; continue; }
+    let r=u;
+    while(r>1e-9&&lots.length){
+      const l=lots[0],take=Math.min(l.q,r), z=fate[l.id];
+      if(z){ z.held-=take; z.out+=take*nav; z.last=t.date; }
+      l.q-=take; r-=take;
+      if(l.q<=1e-9) lots.shift();
+    }
+    if(r>Math.max(0.01,u*1e-4)) return null;
+  }
+  const endU=lots.reduce((a,l)=>a+l.q,0);
+  if(Math.abs(endU-(+f.units||0))>0.25+(+f.units||0)*5e-3+list.length*0.01) return null;
+  const nav=+f.nav||0, zs=Object.values(fate);
+  /* rounding dust, not a holding - the same 0.01-unit allowance mfFifo uses */
+  for(const z of zs) if(z.held<0.01) z.held=0;
+  if(!(nav>0)&&zs.some(z=>z.held>0)) return {wait:true};   /* today's NAV not in yet */
+  for(const z of zs){
+    z.now=z.held*nav; z.became=z.now+z.out;
+  }
+  return {fate};
+}
+/* Downloads the price history the Lumpsum view needs (the deposits' funds), once, then
+   re-renders - the mfWarmNavs pattern, read-only. A failed download is retried a minute
+   later; until then those rows say the figure is on its way. */
+let mfLumpWarming=false, mfLumpTimer=0;
+async function mfWarmLump(){
+  if(mfLumpWarming||tab!=="mf"||mfTab!=="tx") return;
+  const F=mfunds(), need=new Set();
+  for(const t of Object.values(mfTxs())){
+    if(t.kind!=="in") continue;
+    const f=F[t.fid]; if(!f||!f.code) continue;
+    if(mfNavFail[f.code]&&Date.now()-mfNavFail[f.code]<60e3) continue;   /* failed under a minute ago */
+    if(Object.values(mfTxs()).some(x=>x.fid===t.fid&&x.date<=today()&&!(+x.nav>0)&&!mfNavCovers(f.code,x.date)))
+      need.add(f.code);
+  }
+  if(!need.size) return;
+  mfLumpWarming=true;
+  try{ await Promise.all([...need].map(mfNavFetch)); }
+  finally{ mfLumpWarming=false; }
+  /* A failed download leaves its fund in mfNavFail, so the render below cannot start another
+     at once (the check above); one timer, replaced rather than stacked, tries again. */
+  clearTimeout(mfLumpTimer);
+  if([...need].some(c=>!mfNavCovers(c,today()))) mfLumpTimer=setTimeout(mfWarmLump,61e3);
+  safeRender();
+}
+/* The line under a deposit in the Lumpsum view. */
+function mfLumpLine(t,fr){
+  if(!fr) return '<div class="lf"><span>Worth today</span><span>— this fund’s records don’t add up</span></div>';
+  if(fr.wait) return '<div class="lf"><span>Worth today</span><span>fetching prices…</span></div>';
+  if(fr.nofeed) return '<div class="lf"><span>Worth today</span><span>— no price history for this fund</span></div>';
+  const z=fr.fate[t._id]; if(!z) return "";
+  const amt=+t.amt||0, g=z.became-amt, pc=amt>0?g/amt*100:0;
+  const dl=d=>new Date(d+"T00:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"});
+  const fig='<span><b class="mono">'+rupee(z.became)+'</b> <b class="mono '+cls(g)+'">'+smoney(g)+' ('+spct(pc)+')</b></span>';
+  if(!z.out) return '<div class="lf"><span>Worth today</span>'+fig+'</div>';
+  return '<div class="lf"><span>Has become</span>'+fig+'</div>'+
+    '<div class="lf2">'+(z.held>0
+      ?'<b class="mono">'+rupee(z.out)+'</b> taken out · <b class="mono">'+rupee(z.now)+'</b> still invested'
+      :'All taken out by '+esc(dl(z.last)))+'</div>';
 }
 /* A payout that still needs its fund's NAV history to be priced: fetch the history once,
    then re-render so the booked figure fills itself in. Read-only, like mfFillTxNavs. */

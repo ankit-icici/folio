@@ -1017,6 +1017,41 @@ target price, no 52-week range - the last would need a relay change).
   buttons, add stock, add fund, duplicate refused, remove, the save carries `watch`, restore
   preview counts it, and a restore from a copy without it is flagged in the losses list.
 
+### What each lumpsum has become, and the fuller Home picture (v101, owner asked 2026-12-03)
+
+The owner: "right now i dont see what my amount has become - it would have decreased or
+increased, right?" and "below stocks and mf, pl also add the total of funds/lumpsum that are
+not part of main total and esops also so i get complete picture of my portfolio".
+- **Lumpsum tab:** under every deposit (`kind:"in"`) a line from `mfLumpFate(fid)`: the same
+  oldest-units-first walk as `mfFifo`, but each purchase lot remembers which deposit it came
+  from. "Has become" = units of that deposit still held x today's NAV + money already taken out
+  of those same units (units later consumed by a withdrawal/SWP x that sale's NAV). Without the
+  taken-out part a deposit that was mostly withdrawn would look like a loss. A fully withdrawn
+  deposit says "All taken out by <date>". `mfFifo` itself is untouched (it is proven against
+  the registrar - keep it that way; `mfLumpFate` is a separate walk on purpose).
+  - Returns `null` ("this fund's records don't add up") when sales exceed holdings or the
+    walk's end units miss `f.units`; returns `{wait:true}` when only a NAV history download
+    is missing. `mfWarmLump()` fetches those histories while the Lumpsum tab is open and
+    retries once a minute while the price service is down (mfapi.in returns HTTP 429 when
+    hammered - testing alone triggered it on 2026-12-03).
+  - The top box adds "Your lumpsums have become" for the deposits in the period, with gain
+    and % on what was put in, and says how many are not in it yet.
+- **Home:** a section "Kept outside the total above" under Stocks and Mutual funds: ESOPs at
+  value after tax (`esopSummary().net`, profit `pat`, cost = grant cost + tax paid at exercise;
+  owner only, never for the advisor), HUF mutual funds (`hufTotals()`), private mutual funds
+  (`privTotals()`), then "Everything together" adding all five. **Nothing here feeds the hero,
+  the CAGR, the booked figure or any other total** - the headline still ties to the advisor's
+  app. If the ESOP share price is unavailable the ESOP row shows "—" and the grand total says
+  ESOPs are left out.
+- Checked on the live account at 375 px (code injected for display only, nothing saved): the
+  grand total equals the five rows added by hand; the lumpsum lines and the box fit one line each.
+- The lumpsum audit that prompted this (2026-12-03): every deposit and withdrawal in the app
+  matched the registrar by date and amount, to the paisa, except the private fund's (held at
+  Groww, verified 2026-09-18). Route on ifaplanet: Transaction Reports -> By Family -> date
+  range -> Get Report (`trxn_summary_period_summary_family.php`; per-scheme tables are hidden
+  until expanded: Description, Date, Amount, Units, NAV). On the SWP source fund,
+  "Systematic (Electronic credit ...)" rows are the SWP payouts going OUT, not purchases.
+
 ## Data durability (do not weaken)
 
 **Relay v15 write guard covers the WHOLE document**, not just stocks/txns: `shrunk_(old,inc)`

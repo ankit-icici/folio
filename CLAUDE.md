@@ -1022,7 +1022,7 @@ target price, no 52-week range - the last would need a relay change).
 The owner: "right now i dont see what my amount has become - it would have decreased or
 increased, right?" and "below stocks and mf, pl also add the total of funds/lumpsum that are
 not part of main total and esops also so i get complete picture of my portfolio".
-- **Lumpsum tab:** under every deposit (`kind:"in"`) a line from `mfLumpFate(fid)`: the same
+- **Lumpsum tab (superseded in v102 - see below):** under every deposit (`kind:"in"`) a line from `mfLumpFate(fid)`: the same
   oldest-units-first walk as `mfFifo`, but each purchase lot remembers which deposit it came
   from. "Has become" = units of that deposit still held x today's NAV + money already taken out
   of those same units (units later consumed by a withdrawal/SWP x that sale's NAV). Without the
@@ -1063,6 +1063,23 @@ not part of main total and esops also so i get complete picture of my portfolio"
   Afterwards each fund's units equal the registrar's within stamp-duty rounding. Lesson: a
   pre-filled NAV that is simply accepted can be last month's - when auditing, compare each
   entry's stored `nav` with the registrar's, not just the amounts.
+
+### Home in lakh, and a plain Lumpsum view (v102, owner asked 2026-12-03)
+
+- "on homepage pl show values in lacs": `homeHeroHTML` and `homeHTML` use `labs`/`slfmt`
+  (a lakh or more as ₹14.02L, smaller amounts in full rupees). Every other screen keeps
+  `kabs`/`skfmt` (₹...K) - change those only if he asks.
+- "lumpsum section is very confusing to read. i just want to see, how much was invested and
+  when, how much was withdrawn and when, and the remaining amount (in current values)": the
+  v101 per-row "Has become / taken out / still invested" lines are GONE (`mfLumpLine` removed).
+  `mfTxOnlyHTML` now shows a box with three figures - Invested, Withdrawn, "Remaining, worth
+  today" (with what was put in for it and the gain) - then the same three as plain lists:
+  each lumpsum (fund, date, amount), each withdrawal, and per fund what is left of the
+  period's lumpsums (put in vs worth today). Rows still open the edit sheet.
+- "Remaining" = units of the period's lumpsums still held x today's NAV, against those units'
+  purchase cost (`mfLumpFate` now keeps each deposit's purchase NAV as `buy`, `cost=held*buy`).
+  It is deliberately never netted against "Withdrawn": withdrawals can come out of SIP-built
+  units (several of his do), so invested - withdrawn - remaining would mix two pots of money.
 
 ## Data durability (do not weaken)
 

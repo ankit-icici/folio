@@ -249,9 +249,6 @@ header{display:flex;align-items:center;justify-content:space-between;padding:cal
 .ftot .ft1 b{font-size:19px;font-weight:600;color:var(--ink)}
 .ftot .ft2{display:flex;align-items:baseline;gap:6px;margin-top:5px;font-size:11.5px;color:var(--muted)}
 .ftot .ft2 .linky{margin-left:auto;font-size:10px;letter-spacing:.1em;text-transform:uppercase}
-.ftot .ftl{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:10px;padding-top:9px;border-top:1px solid var(--line2);font-size:12.5px;color:var(--muted)}
-.ftot .ftl b{font-size:16px;font-weight:600;color:var(--ink)}
-.ftot .ftl2{margin-top:3px;font-size:11.5px;color:var(--muted);text-align:right}
 .frow .m{width:84px;font-size:13px;font-weight:600}
 .frow .bar{flex:1;height:4px;border-radius:2px;background:var(--line2);overflow:hidden;position:relative}
 .frow .bar i{position:absolute;top:0;bottom:0;border-radius:2px}
@@ -268,13 +265,19 @@ header{display:flex;align-items:center;justify-content:space-between;padding:cal
 .fn .tag{flex:none}
 .fs{font-size:11.5px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fa{font-size:13.5px;font-weight:500;white-space:nowrap;text-align:right}
-.lf{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:6px;font-size:11.5px;color:var(--muted)}
-.lf b{font-weight:600;color:var(--ink)} .lf b.gain{color:var(--gain)} .lf b.loss{color:var(--loss)}
-.lf2{margin-top:2px;font-size:11px;color:var(--faint);text-align:right} .lf2 b{font-weight:500;color:var(--muted)}
-/* inside a list row (.el) spans and b are block by default - keep these figures on one line */
-.el .lf span,.el .lf b,.el .lf2 b{display:inline;margin-top:0;font-size:inherit;overflow:visible;white-space:normal}
-.el .lf b,.el .lf2 b{white-space:nowrap}
-.el .lf>span{display:block;flex:none} .el .lf>span:last-child{flex:0 1 auto;text-align:right}
+/* Lumpsum view (v102): three plain figures, then three plain lists */
+.ls3 .lsr{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:8px 0}
+.ls3 .lsr+.lsr{border-top:1px solid var(--line2)}
+.ls3 .lsr>div:first-child{min-width:0}
+.ls3 .lsk{font-size:13px;font-weight:600;color:var(--ink)}
+.ls3 .lss{font-size:11.5px;color:var(--muted);margin-top:2px}
+.ls3 .lsv{text-align:right;white-space:nowrap}
+.ls3 .lsv b{display:block;font-size:17px;font-weight:600;color:var(--ink)}
+.ls3 .lsv span{display:block;font-size:11.5px;margin-top:2px}
+.lsl{margin-top:10px;padding:2px 16px;background:var(--surface);border:1px solid var(--line2);border-radius:16px}
+.lsl .fr:first-child{border-top:0}
+.lsl .fr[data-mftx]{cursor:pointer}
+.lsl .fa .lsg{display:block;font-size:11.5px;margin-top:2px}
 .tag{font-size:9px;font-weight:700;letter-spacing:.07em;padding:2px 5px;border-radius:4px}
 .tag.b{background:var(--gold-soft);color:var(--gold)}
 .tag.s{background:var(--gain-bg);color:var(--gain)}
@@ -471,7 +474,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v101";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v102";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false;
 
 /* ---------- utils ---------- */
@@ -1073,6 +1076,12 @@ function render(){
 const kabs=n=>{if(MASK)return "₹XXX";const a=Math.abs(n);
   return a>=100000?"₹"+new Intl.NumberFormat("en-US",{minimumFractionDigits:1,maximumFractionDigits:1}).format(a/1000)+"K":"₹"+inr0.format(Math.round(a));};
 const skfmt=n=>sgn(n)+kabs(n);
+/* Home reads in lakh (owner asked 2026-12-03, "on homepage pl show values in lacs"): a lakh
+   or more as ₹14.02L, smaller amounts in full rupees as kabs does. Home only - the stocks and
+   funds dashboards keep kabs. */
+const labs=n=>{if(MASK)return "₹XXX";const a=Math.abs(n);
+  return Math.round(a)>=1e5?"₹"+(a/1e5).toFixed(2)+"L":"₹"+inr0.format(Math.round(a));};
+const slfmt=n=>sgn(n)+labs(n);
 function heroHTML(t){
   const st = pendingSave ? "SAVING…" : (sync==="init" ? "SYNCING…" : (sync==="live" ? "LIVE" : "OFFLINE"));
   const stamp = meta.priceAt || meta.updatedAt;
@@ -1902,23 +1911,23 @@ function homeHeroHTML(t){
   const stamp = meta.priceAt || meta.updatedAt;
   return '<div class="hcard">'+
     '<div class="hgrid">'+
-      '<div><div class="hk">Current value</div><div class="hv mono">'+kabs(cur)+'</div></div>'+
-      '<div class="r"><div class="hk">Total investment</div><div class="hv mono">'+kabs(inv)+'</div></div>'+
-      '<div><div class="hk">Unrealized P&L</div><div class="hv mono '+cls(pl)+'">'+skfmt(pl)+'</div></div>'+
+      '<div><div class="hk">Current value</div><div class="hv mono">'+labs(cur)+'</div></div>'+
+      '<div class="r"><div class="hk">Total investment</div><div class="hv mono">'+labs(inv)+'</div></div>'+
+      '<div><div class="hk">Unrealized P&L</div><div class="hv mono '+cls(pl)+'">'+slfmt(pl)+'</div></div>'+
       /* a dash, not ₹0, when nothing has been sold all year: "nothing to report" and
          "sold up and came out exactly level" are not the same statement */
       /* v96: while a fund's price history is still downloading, all three booked figures
          show "…" instead of a partial sum - the partial one is what read as the figure
          jumping about. With the history kept on the device this is a first-launch moment. */
       '<div class="r"><div class="hk tight">P&L booked (Current FY)</div><div class="hv mono '+(bk.wait?"":cls(bk.net))+'">'+
-        (bk.wait?'…':bk.n?skfmt(bk.net):'—')+'</div></div>'+
+        (bk.wait?'…':bk.n?slfmt(bk.net):'—')+'</div></div>'+
     '</div>'+
     /* the split only earns its row once something has actually been booked */
     (bk.n||bk.wait?'<div class="ltst">'+
       '<div><div class="hk">Long term · held &gt; 1 yr</div>'+
-        '<div class="ltv mono '+(bk.wait?"":cls(bk.long))+'">'+(bk.wait?'…':skfmt(bk.long))+'</div></div>'+
+        '<div class="ltv mono '+(bk.wait?"":cls(bk.long))+'">'+(bk.wait?'…':slfmt(bk.long))+'</div></div>'+
       '<div class="r"><div class="hk">Short term</div>'+
-        '<div class="ltv mono '+(bk.wait?"":cls(bk.short))+'">'+(bk.wait?'…':skfmt(bk.short))+'</div></div>'+
+        '<div class="ltv mono '+(bk.wait?"":cls(bk.short))+'">'+(bk.wait?'…':slfmt(bk.short))+'</div></div>'+
     '</div>':"")+
     '<div class="gl"><span class="live'+(sync==="live"?"":(sync==="init"?" wait":" off"))+'"><i></i>'+st+
       (sync==="live"&&stamp?' · '+esc(ago(stamp)):"")+'</span></div>'+
@@ -1937,8 +1946,8 @@ function homeHTML(t){
   const m=mfTotals();
   const row=(go,name,cur,pl,plPct,sub)=>'<button class="hrow" data-go="'+go+'">'+
     '<div class="hl"><b>'+name+'</b><span>'+sub+'</span></div>'+
-    '<div class="hrn"><b class="mono">'+kabs(cur)+'</b>'+
-    '<span class="mono '+cls(pl)+'">'+skfmt(pl)+' ('+spct(plPct)+')</span></div>'+
+    '<div class="hrn"><b class="mono">'+labs(cur)+'</b>'+
+    '<span class="mono '+cls(pl)+'">'+slfmt(pl)+' ('+spct(plPct)+')</span></div>'+
     '<span class="chev">›</span></button>';
   const nStocks=all().length;
   const nFunds=Object.values(mfunds()).filter(f=>mfCounted(f)&&(+f.units||0)>0).length;
@@ -1953,7 +1962,7 @@ function homeHTML(t){
     (bk.left===1?"is":"are")+' left out of the booked figure — what '+(bk.left===1?"it":"they")+
     ' originally cost you isn’t in your records, so there is no profit to work out from it. '+
     'Everything else is counted.');
-  if(!bk.wait&&Math.abs(bk.unk)>=1) notes.push('<b class="mono">'+skfmt(bk.unk)+'</b> of that is in neither '+
+  if(!bk.wait&&Math.abs(bk.unk)>=1) notes.push('<b class="mono">'+slfmt(bk.unk)+'</b> of that is in neither '+
     'the long nor the short term figure. Those units were already there when the holding came '+
     'into the app, with no purchase date behind them, so how long you had held them isn’t on '+
     'record — and putting them in the wrong half would be worse than leaving them out.');
@@ -1989,8 +1998,8 @@ function homeHTML(t){
       '<div class="hlist">'+extra.join("")+
       '<div class="hrow htot"><div class="hl"><b>Everything together</b>'+
         '<span>'+(aGap?'ESOPs left out: no price yet':E&&E.qty>0?'ESOPs after tax':'all of the above')+'</span></div>'+
-      '<div class="hrn"><b class="mono">'+kabs(aCur)+'</b>'+
-        '<span class="mono '+cls(aPl)+'">'+skfmt(aPl)+' ('+spct(aInv>0?aPl/aInv*100:0)+')</span></div></div>'+
+      '<div class="hrn"><b class="mono">'+labs(aCur)+'</b>'+
+        '<span class="mono '+cls(aPl)+'">'+slfmt(aPl)+' ('+spct(aInv>0?aPl/aInv*100:0)+')</span></div></div>'+
       '</div>':"")+
     notes.map(x=>'<p class="hint" style="padding:0 4px">'+x+'</p>').join("");
 }
@@ -2110,37 +2119,66 @@ function mfHTML(){
   return mfTxOnlyHTML();
 }
 function mfTxOnlyHTML(){
-  const [from,to]=mfWindow();
+  /* v102 (owner, 2026-12-03: "lumpsum section is very confusing to read. i just want to see,
+     how much was invested and when, how much was withdrawn and when, and the remaining amount
+     (in current values) for the selected period"). Three figures in the box, then the same
+     three as plain lists. "Remaining" is what is left of the lumpsums put in during the
+     period (mfLumpFate): its cost against its value today. It is deliberately NOT netted
+     against the withdrawals - a withdrawal can come out of SIP-built units, so "invested -
+     withdrawn" would mix two different pots of money. */
+  const [from,to]=mfWindow(), F=mfunds();
   const rows=Object.entries(mfTxs())
     .filter(([,t])=>(t.kind==="in"||t.kind==="out")&&t.date>=from&&t.date<=to)
     .sort((a,b)=>a[1].date<b[1].date?1:-1);
-  let inn=0,out=0;
-  for(const [,t] of rows){ if(t.kind==="out") out+=+t.amt||0; else inn+=+t.amt||0; }
-  /* v101: what the deposits in view have become, fund by fund (see mfLumpFate) */
-  const fates={}; let dIn=0,dNow=0,dSkip=0,dWait=false;
-  for(const [id,t] of rows){
-    if(t.kind!=="in") continue;
+  const ins=rows.filter(([,t])=>t.kind==="in"), outs=rows.filter(([,t])=>t.kind==="out");
+  const sum=l=>l.reduce((a,[,t])=>a+(+t.amt||0),0), inn=sum(ins), out=sum(outs);
+  const fates={}, per={}; let wait=0, odd=0, nofeed=0, cost=0, now=0;
+  for(const [id,t] of ins){
     if(!(t.fid in fates)) fates[t.fid]=mfLumpFate(t.fid);
     const fr=fates[t.fid], z=fr&&fr.fate&&fr.fate[id];
-    if(fr&&fr.wait) dWait=true;
-    if(z){ dIn+=+t.amt||0; dNow+=z.became; } else dSkip++;
+    if(fr&&fr.wait){ wait++; continue; }
+    if(fr&&fr.nofeed){ nofeed++; continue; }
+    if(!(+t.amt>0)) continue;                       /* a zero entry has nothing to value */
+    if(!z){ odd++; continue; }
+    if(!(z.held>0)) continue;                       /* fully taken out: nothing left to value */
+    const p=per[t.fid]||(per[t.fid]={cost:0,now:0,n:0});
+    p.cost+=z.cost; p.now+=z.now; p.n++; cost+=z.cost; now+=z.now;
   }
-  if(dWait) mfWarmLump();
-  const dG=dNow-dIn;
-  return '<div class="secthead rh">Lumpsum in & out'+
+  if(wait) mfWarmLump();
+  /* whose money: the owner asked for the HUF's entries to be marked (2026-12-03) - they sit
+     outside his main total; a private fund gets the same PRIVATE tag Portfolio uses */
+  const own=fid=>{const f=F[fid]||{}; return mfPrivate(f)?'<span class="tag s">PRIVATE</span>'
+    :f.who==="HUF"?'<span class="tag b">HUF</span>':"";};
+  const g=now-cost, nm=t=>esc((F[t.fid]||{name:"?"}).name);
+  const dl=d=>{const x=new Date(d+"T00:00:00");
+    return isNaN(x)?d:x.toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"});};
+  const pl=(n,w)=>n+" "+w+(n===1?"":"s");
+  const list=l=>'<div class="lsl">'+l.map(([id,t])=>
+    '<div class="fr" role="button" tabindex="0" data-mftx="'+id+'"><div class="fl"><div class="fn"><span class="nw">'+nm(t)+'</span>'+own(t.fid)+'</div>'+
+    '<div class="fs mono">'+esc(dl(t.date))+'</div></div><div class="fa mono">'+rupee(+t.amt||0)+'</div></div>').join("")+'</div>';
+  const pend=[wait?pl(wait,"lumpsum")+" waiting for fund prices":"", odd?pl(odd,"lumpsum")+" whose fund records don’t add up":"", nofeed?pl(nofeed,"lumpsum")+" in a fund with no price history":""].filter(Boolean).join(" · ");
+  const fids=Object.keys(per).sort((a,b)=>per[b].now-per[a].now);
+  return '<div class="secthead rh">Lumpsum'+
     '<button class="linky" data-mfadd="tx">Add entry</button></div>'+mfChipsHTML()+
-    ((inn||out)?'<div class="ftot"><div class="ft1"><span>'+rows.length+' entr'+(rows.length===1?"y":"ies")+'</span>'+
-      '<b class="mono '+cls(out-inn)+'">'+smoney(out-inn)+'</b></div>'+
-    '<div class="ft2"><span class="mono">−'+rupee(inn)+'</span> put in · <span class="mono gain">+'+rupee(out)+'</span> taken out</div>'+
-    (inn&&(dIn||dWait)?'<div class="ftl"><span>Your lumpsums have become</span><b class="mono">'+(dIn?rupee(dNow):'…')+'</b></div>'+
-      (dIn?'<div class="ftl2"><span class="mono '+cls(dG)+'">'+smoney(dG)+' ('+spct(dG/dIn*100)+')</span> on <span class="mono">'+rupee(dIn)+'</span> put in</div>'
-          :'<div class="ftl2">fetching prices…</div>')+
-      (dSkip&&dIn?'<div class="ftl2">'+dSkip+' more lumpsum'+(dSkip===1?" is":"s are")+' not in this yet — see '+(dSkip===1?"its line":"their lines")+' below.</div>':""):"")+
-    '</div>':"")+
-    (rows.length?'<div class="elist">'+rows.map(([id,t])=>
-      '<button class="ertop" data-mftx="'+id+'" style="padding:10px 16px">'+
-        '<div class="el">'+mfTxRow(t,true)+(t.kind==="in"?mfLumpLine({...t,_id:id},fates[t.fid]):"")+'</div><div class="er2"><i>›</i></div></button>').join("")+'</div>'
-    :'<p class="hint">Nothing in this period.</p>');
+    (!rows.length?'<p class="hint">Nothing in this period.</p>':
+    '<div class="ftot ls3">'+
+      '<div class="lsr"><div><div class="lsk">Invested</div><div class="lss">'+pl(ins.length,"lumpsum")+'</div></div>'+
+        '<div class="lsv mono"><b>'+rupee(inn)+'</b></div></div>'+
+      '<div class="lsr"><div><div class="lsk">Withdrawn</div><div class="lss">'+pl(outs.length,"withdrawal")+'</div></div>'+
+        '<div class="lsv mono"><b>'+rupee(out)+'</b></div></div>'+
+      (ins.length?'<div class="lsr"><div><div class="lsk">Remaining, worth today</div><div class="lss">'+(cost>0?'<span class="mono">'+rupee(cost)+'</span> of it put in':'of the lumpsums above')+'</div></div>'+
+        '<div class="lsv mono">'+(fids.length?'<b>'+rupee(now)+'</b><span class="'+cls(g)+'">'+smoney(g)+' ('+spct(cost>0?g/cost*100:0)+')</span>'
+          :'<b>'+(wait?'…':(odd||nofeed)?'—':rupee(0))+'</b>')+'</div></div>':'')+
+      (pend?'<div class="lss" style="padding:2px 0 6px">Not in the remaining figure yet: '+pend+'.</div>':'')+
+    '</div>'+
+    (ins.length?'<div class="secthead">Invested · '+pl(ins.length,"lumpsum")+'</div>'+list(ins):'')+
+    (outs.length?'<div class="secthead">Withdrawn · '+pl(outs.length,"withdrawal")+'</div>'+list(outs):'')+
+    (fids.length?'<div class="secthead">Remaining · worth today</div><div class="lsl">'+fids.map(fid=>{
+      const p=per[fid], d=p.now-p.cost;
+      return '<div class="fr"><div class="fl"><div class="fn"><span class="nw">'+esc((F[fid]||{name:"?"}).name)+'</span>'+own(fid)+'</div>'+
+        '<div class="fs mono">'+rupee(p.cost)+' put in</div></div>'+
+        '<div class="fa mono">'+rupee(p.now)+'<span class="lsg '+cls(d)+'">'+smoney(d)+' ('+spct(p.cost>0?d/p.cost*100:0)+')</span></div></div>';
+    }).join("")+'</div>':''));
 }
 
 
@@ -2385,7 +2423,7 @@ function mfLumpFate(fid){
     const nav=+t.nav>0?+t.nav:(f.code?mfNavCached(f.code,t.date):null);
     if(!(nav>0)) return !f.code?{nofeed:true}:!mfNavCovers(f.code,t.date)?{wait:true}:null;
     const u=amt/nav;
-    if(!sell){ lots.push({q:u,id}); if(t.kind==="in") fate[id]={held:u,out:0,last:""}; continue; }
+    if(!sell){ lots.push({q:u,id}); if(t.kind==="in") fate[id]={held:u,out:0,last:"",buy:nav}; continue; }
     let r=u;
     while(r>1e-9&&lots.length){
       const l=lots[0],take=Math.min(l.q,r), z=fate[l.id];
@@ -2402,7 +2440,7 @@ function mfLumpFate(fid){
   for(const z of zs) if(z.held<0.01) z.held=0;
   if(!(nav>0)&&zs.some(z=>z.held>0)) return {wait:true};   /* today's NAV not in yet */
   for(const z of zs){
-    z.now=z.held*nav; z.became=z.now+z.out;
+    z.now=z.held*nav; z.became=z.now+z.out; z.cost=z.held*z.buy;   /* cost = what was put in for the units still held */
   }
   return {fate};
 }
@@ -2431,20 +2469,6 @@ async function mfWarmLump(){
   safeRender();
 }
 /* The line under a deposit in the Lumpsum view. */
-function mfLumpLine(t,fr){
-  if(!fr) return '<div class="lf"><span>Worth today</span><span>— this fund’s records don’t add up</span></div>';
-  if(fr.wait) return '<div class="lf"><span>Worth today</span><span>fetching prices…</span></div>';
-  if(fr.nofeed) return '<div class="lf"><span>Worth today</span><span>— no price history for this fund</span></div>';
-  const z=fr.fate[t._id]; if(!z) return "";
-  const amt=+t.amt||0, g=z.became-amt, pc=amt>0?g/amt*100:0;
-  const dl=d=>new Date(d+"T00:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"});
-  const fig='<span><b class="mono">'+rupee(z.became)+'</b> <b class="mono '+cls(g)+'">'+smoney(g)+' ('+spct(pc)+')</b></span>';
-  if(!z.out) return '<div class="lf"><span>Worth today</span>'+fig+'</div>';
-  return '<div class="lf"><span>Has become</span>'+fig+'</div>'+
-    '<div class="lf2">'+(z.held>0
-      ?'<b class="mono">'+rupee(z.out)+'</b> taken out · <b class="mono">'+rupee(z.now)+'</b> still invested'
-      :'All taken out by '+esc(dl(z.last)))+'</div>';
-}
 /* A payout that still needs its fund's NAV history to be priced: fetch the history once,
    then re-render so the booked figure fills itself in. Read-only, like mfFillTxNavs. */
 let mfNavWarming=false;
@@ -3252,8 +3276,9 @@ function bind(){
       const[k,id]=b.dataset.mfres.split(":");
       mfWrite(M=>{const p=M[k==="sip"?"sips":"swps"][id]; if(p) delete p.pause;});
       render();}));
-  document.querySelectorAll("[data-mftx]").forEach(b=>
-    b.addEventListener("click",()=>mfTxSheet(b.dataset.mftx)));
+  document.querySelectorAll("[data-mftx]").forEach(b=>{
+    b.addEventListener("click",()=>mfTxSheet(b.dataset.mftx));
+    b.addEventListener("keydown",e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); mfTxSheet(b.dataset.mftx); } });});
   document.querySelectorAll("[data-mftxe]").forEach(b=>
     b.addEventListener("click",()=>{const t=mfTxs()[b.dataset.mftxe];
       if(t&&(t.kind==="sip"||t.kind==="swp")) mfTxUnitSheet(b.dataset.mftxe);

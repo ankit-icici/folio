@@ -1076,6 +1076,9 @@ not part of main total and esops also so i get complete picture of my portfolio"
   today" (with what was put in for it and the gain) - then the same three as plain lists:
   each lumpsum (fund, date, amount), each withdrawal, and per fund what is left of the
   period's lumpsums (put in vs worth today). Rows still open the edit sheet.
+- Entries in an HUF fund carry an HUF tag and a private fund's a PRIVATE tag (owner asked:
+  he could not tell which lumpsums sit outside the main total). The three totals still add
+  every entry, HUF and private included - the tags are what say so.
 - "Remaining" = units of the period's lumpsums still held x today's NAV, against those units'
   purchase cost (`mfLumpFate` now keeps each deposit's purchase NAV as `buy`, `cost=held*buy`).
   It is deliberately never netted against "Withdrawn": withdrawals can come out of SIP-built

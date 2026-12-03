@@ -341,7 +341,7 @@ meta.esops = {
 
 ```js
 meta.mf = {
-  funds: { id: {name, code, units, inv, nav, navDate, prevNav?, who?, priv?} },
+  funds: { id: {name, code, units, inv, nav, navDate, prevNav?, who?, priv?, lump?} },  // lump (v103): listed in the Lumpsum tab, display only
   sips:  { id: {fid, amt, day, pause?} },   // pause: "YYYY-MM" restarts in that month, or 1 = open
   swps:  { id: {fid, amt, day, to?, pause?} },  // `to` = fund the payout buys into
   txs:   { id: {fid, kind:'sip'|'swp'|'in'|'out', amt, date, nav?, pid?, rc?} }
@@ -1067,8 +1067,8 @@ not part of main total and esops also so i get complete picture of my portfolio"
 ### Home in lakh, and a plain Lumpsum view (v102, owner asked 2026-12-03)
 
 - "on homepage pl show values in lacs": `homeHeroHTML` and `homeHTML` use `labs`/`slfmt`
-  (a lakh or more as ₹14.02L, smaller amounts in full rupees). Every other screen keeps
-  `kabs`/`skfmt` (₹...K) - change those only if he asks.
+  (a lakh or more as ₹14.02L, smaller amounts in full rupees). Extended to the Stocks and
+  Funds cards in v103, when `kabs`/`skfmt` were deleted.
 - "lumpsum section is very confusing to read. i just want to see, how much was invested and
   when, how much was withdrawn and when, and the remaining amount (in current values)": the
   v101 per-row "Has become / taken out / still invested" lines are GONE (`mfLumpLine` removed).
@@ -1083,6 +1083,23 @@ not part of main total and esops also so i get complete picture of my portfolio"
   purchase cost (`mfLumpFate` now keeps each deposit's purchase NAV as `buy`, `cost=held*buy`).
   It is deliberately never netted against "Withdrawn": withdrawals can come out of SIP-built
   units (several of his do), so invested - withdrawn - remaining would mix two pots of money.
+
+### Lakh on every summary card, and lumpsum funds only (v103, owner asked 2026-12-03)
+
+- "for stocks and funds - summary table - show values in lacs": `kabs`/`skfmt` (₹1,234.5K)
+  are deleted; the Stocks (`heroHTML`) and Funds (`mfHeroHTML`) cards use `labs`/`slfmt`
+  like Home. Per-holding cards keep full rupees.
+- "in the lumpsum, only keep the huf fund and arbitrage fund ... rest all other lumpsums are
+  additions to the same funds where SIPs are going ... dont include them in lumpsum tab, they
+  need to come in portfolio". A fund now carries an optional `lump:1`, set in the fund editor
+  ("SIP fund / Lumpsum fund"); the Lumpsum tab lists only those funds' entries. **`lump` is a
+  display flag only - it touches no total, CAGR or booked figure.** Every other lumpsum stays
+  in its fund's history in Portfolio and in every total, as before.
+- He first asked for the arbitrage fund to leave the main total too, then decided on the
+  question card: "keep this one part of main total and cagr so my totals matches app's
+  advisor". Do not move it out of the totals.
+- Set on the live account 2026-12-03 (owner's instruction): the HUF ultra-short fund and the
+  arbitrage fund carry `lump:1`; written with `mfWrite`, checked after a reload.
 
 ## Data durability (do not weaken)
 

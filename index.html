@@ -474,7 +474,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v102";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v103";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false;
 
 /* ---------- utils ---------- */
@@ -1073,12 +1073,10 @@ function render(){
   }
   bind();
 }
-const kabs=n=>{if(MASK)return "₹XXX";const a=Math.abs(n);
-  return a>=100000?"₹"+new Intl.NumberFormat("en-US",{minimumFractionDigits:1,maximumFractionDigits:1}).format(a/1000)+"K":"₹"+inr0.format(Math.round(a));};
-const skfmt=n=>sgn(n)+kabs(n);
-/* Home reads in lakh (owner asked 2026-12-03, "on homepage pl show values in lacs"): a lakh
-   or more as ₹14.02L, smaller amounts in full rupees as kabs does. Home only - the stocks and
-   funds dashboards keep kabs. */
+/* Summary figures read in lakh (owner, 2026-12-03: Home first, then "for stocks and funds -
+   summary table - show values in lacs, difficult to read long values in thousands"): a lakh
+   or more as ₹14.02L, smaller amounts in full rupees. Used by every summary card (Home,
+   Stocks, Funds); per-holding cards keep full rupees. The old ₹1,234.5K format is gone. */
 const labs=n=>{if(MASK)return "₹XXX";const a=Math.abs(n);
   return Math.round(a)>=1e5?"₹"+(a/1e5).toFixed(2)+"L":"₹"+inr0.format(Math.round(a));};
 const slfmt=n=>sgn(n)+labs(n);
@@ -1091,10 +1089,10 @@ function heroHTML(t){
   const g=t.up,l=t.down,tot=g+l;
   return '<div class="hcard">'+
     '<div class="hgrid">'+
-      '<div><div class="hk">Current value</div><div class="hv mono">'+kabs(t.cur)+'</div></div>'+
-      '<div class="r"><div class="hk">Total investment</div><div class="hv mono">'+kabs(t.inv)+'</div></div>'+
-      '<div><div class="hk">Unrealized P&L</div><div class="hv mono '+cls(t.pl)+'">'+skfmt(t.pl)+'</div></div>'+
-      '<div class="r"><div class="hk">Day P&L</div><div class="hv mono '+cls(t.day)+'">'+skfmt(t.day)+' <small>('+spct(t.dayPct)+')</small></div></div>'+
+      '<div><div class="hk">Current value</div><div class="hv mono">'+labs(t.cur)+'</div></div>'+
+      '<div class="r"><div class="hk">Total investment</div><div class="hv mono">'+labs(t.inv)+'</div></div>'+
+      '<div><div class="hk">Unrealized P&L</div><div class="hv mono '+cls(t.pl)+'">'+slfmt(t.pl)+'</div></div>'+
+      '<div class="r"><div class="hk">Day P&L</div><div class="hv mono '+cls(t.day)+'">'+slfmt(t.day)+' <small>('+spct(t.dayPct)+')</small></div></div>'+
     '</div>'+
     '<div class="gl"><span><b>'+g+'</b> Gainers</span>'+liveTag+'<span><b>'+l+'</b> Losers</span></div>'+
     (tot>0?'<div class="glbar"><i class="g" style="width:'+(g/tot*100)+'%"></i><i class="l"></i></div>':"")+
@@ -2010,9 +2008,9 @@ function mfHeroHTML(){
   const navDates=[...new Set(Object.values(mfunds()).map(f=>f.navDate).filter(Boolean))];
   return '<div class="hcard">'+
     '<div class="hgrid">'+
-      '<div><div class="hk">Current value</div><div class="hv mono">'+kabs(m.cur)+'</div></div>'+
-      '<div class="r"><div class="hk">Total investment</div><div class="hv mono">'+kabs(m.inv)+'</div></div>'+
-      '<div><div class="hk">Unrealized P&L</div><div class="hv mono '+cls(m.pl)+'">'+skfmt(m.pl)+'</div></div>'+
+      '<div><div class="hk">Current value</div><div class="hv mono">'+labs(m.cur)+'</div></div>'+
+      '<div class="r"><div class="hk">Total investment</div><div class="hv mono">'+labs(m.inv)+'</div></div>'+
+      '<div><div class="hk">Unrealized P&L</div><div class="hv mono '+cls(m.pl)+'">'+slfmt(m.pl)+'</div></div>'+
     '</div>'+
     '<div class="gl"><span>'+Object.values(mfunds()).filter(f=>mfCounted(f)&&(+f.units||0)>0).length+' funds</span>'+
       '<span class="live"><i></i>NAV'+(navDates.length?' · '+esc(navDates[0]):"")+'</span></div>'+
@@ -2126,9 +2124,13 @@ function mfTxOnlyHTML(){
      period (mfLumpFate): its cost against its value today. It is deliberately NOT netted
      against the withdrawals - a withdrawal can come out of SIP-built units, so "invested -
      withdrawn" would mix two different pots of money. */
-  const [from,to]=mfWindow(), F=mfunds();
+  /* v103 (owner, 2026-12-03): only funds marked "Lumpsum fund" (`lump:1`, set in the fund
+     editor) are listed - "rest all other lumpsums are additions to the same funds where SIPs
+     are going ... dont include them in lumpsum tab, they need to come in portfolio". Those
+     entries are untouched: they stay in their fund's history and in every total. */
+  const [from,to]=mfWindow(), F=mfunds(), anyLump=Object.values(F).some(f=>f.lump);
   const rows=Object.entries(mfTxs())
-    .filter(([,t])=>(t.kind==="in"||t.kind==="out")&&t.date>=from&&t.date<=to)
+    .filter(([,t])=>(t.kind==="in"||t.kind==="out")&&(F[t.fid]||{}).lump&&t.date>=from&&t.date<=to)
     .sort((a,b)=>a[1].date<b[1].date?1:-1);
   const ins=rows.filter(([,t])=>t.kind==="in"), outs=rows.filter(([,t])=>t.kind==="out");
   const sum=l=>l.reduce((a,[,t])=>a+(+t.amt||0),0), inn=sum(ins), out=sum(outs);
@@ -2160,7 +2162,8 @@ function mfTxOnlyHTML(){
   const fids=Object.keys(per).sort((a,b)=>per[b].now-per[a].now);
   return '<div class="secthead rh">Lumpsum'+
     '<button class="linky" data-mfadd="tx">Add entry</button></div>'+mfChipsHTML()+
-    (!rows.length?'<p class="hint">Nothing in this period.</p>':
+    (!anyLump?'<p class="hint">No fund is marked as a lumpsum fund yet. Open a fund in Portfolio, tap it, tap Edit fund, and choose \u201cLumpsum fund\u201d to list its deposits and withdrawals here.</p>':
+     !rows.length?'<p class="hint">Nothing in this period.</p>':
     '<div class="ftot ls3">'+
       '<div class="lsr"><div><div class="lsk">Invested</div><div class="lss">'+pl(ins.length,"lumpsum")+'</div></div>'+
         '<div class="lsv mono"><b>'+rupee(inn)+'</b></div></div>'+
@@ -2956,7 +2959,9 @@ function mfTxSheet(id){
   if(guestGuard()) return;
   if(id&&maskGuard()) return;
   const it=id?mfTxs()[id]:null;
-  const F=Object.entries(mfunds());
+  /* lumpsum funds first (v103), so a new entry made from the Lumpsum tab lands on one of
+     them by default instead of on a SIP fund, where it would vanish from that tab */
+  const F=Object.entries(mfunds()).sort((a,b)=>(b[1].lump?1:0)-(a[1].lump?1:0));
   if(!F.length){ openSheet("Add entry",'<p class="hint">Add a fund first.</p>'); return; }
   let kind=it?it.kind:"in";
   openSheet(it?"Edit entry":"Lumpsum entry",
@@ -3079,15 +3084,21 @@ function mfSheet(id){
     '<div class="togg full" id="mPriv"><button aria-pressed="'+(!(f&&f.priv))+'" data-v="0">Shared with advisor</button>'+
       '<button aria-pressed="'+(!!(f&&f.priv))+'" data-v="1">Private to me</button></div>'+
     '<p class="hint" style="margin-top:6px">A private fund never leaves your login, and it stays out of every total and return on <b>both</b> sides — so your dashboards keep matching your advisor\u2019s app. You still see the fund and its own CAGR in Portfolio.</p>'+
+    '<div class="togg full" id="mLump" style="margin-top:14px"><button aria-pressed="'+(!(f&&f.lump))+'" data-v="0">SIP fund</button>'+
+      '<button aria-pressed="'+(!!(f&&f.lump))+'" data-v="1">Lumpsum fund</button></div>'+
+    '<p class="hint" style="margin-top:6px">A lumpsum fund\u2019s deposits and withdrawals are listed in the Lumpsum tab. Either way the fund counts in your totals exactly as before, and every entry stays in its history in Portfolio.</p>'+
     '<div class="err" id="mErr"></div>'+
     '<button class="primary" id="mGo">'+(f?"Save":"Add")+'</button>'+
     (f?'<button class="ghost" id="mRed" style="margin-top:14px">Redeem or withdraw from this fund</button>'+
        '<button class="ghost" id="mDel" style="margin-top:10px;color:var(--loss);border-color:var(--loss)">Delete this fund and its history</button>'+
        '<p class="hint" style="margin-top:6px">Delete only removes a fund added by mistake. For a real exit use Redeem, which keeps the money trail in your returns.</p>':""));
-  let priv=!!(f&&f.priv);
+  let priv=!!(f&&f.priv), lump=!!(f&&f.lump);
   $("#mPriv").addEventListener("click",e=>{const b=e.target.closest("button"); if(!b) return;
     priv=b.dataset.v==="1";
     $("#mPriv").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b?"true":"false"));});
+  $("#mLump").addEventListener("click",e=>{const b=e.target.closest("button"); if(!b) return;
+    lump=b.dataset.v==="1";
+    $("#mLump").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b?"true":"false"));});
   const drawPick=()=>{const el=$("#mPick"); if(!el) return;
     el.innerHTML=pick?'<div class="picked"><span class="ok">✓</span> <b>'+esc(pick.name)+'</b>'+
       (pick.nav?'<span class="pl">NAV '+price(+pick.nav)+'</span>':"")+'</div>'
@@ -3124,7 +3135,7 @@ function mfSheet(id){
        redeemed. Blank still fails, because parseFloat("") is NaN and NaN>=0 is false. */
     if(!name||!(u>=0)||!(inv>=0)) return showErr("#mErr","Fund, units and amount invested are required — put 0 in units if the SIP hasn’t bought any yet.");
     mfWrite(M=>{const k=id||uid(); const old=M.funds[k]||{};
-      M.funds[k]={...old,name,units:u,inv,who:who||undefined,priv:priv?1:undefined,
+      M.funds[k]={...old,name,units:u,inv,who:who||undefined,priv:priv?1:undefined,lump:lump?1:undefined,
         ...(pick?{code:pick.code,...(pick.nav?{nav:pick.nav,navDate:pick.navDate||old.navDate}:{})}:{})};});
     mfSyncAt=0; closeSheet(); setTab("mf"); mfSyncNav();
   });

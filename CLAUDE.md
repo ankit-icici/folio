@@ -1051,6 +1051,18 @@ not part of main total and esops also so i get complete picture of my portfolio"
   range -> Get Report (`trxn_summary_period_summary_family.php`; per-scheme tables are hidden
   until expanded: Description, Date, Amount, Units, NAV). On the SWP source fund,
   "Systematic (Electronic credit ...)" rows are the SWP payouts going OUT, not purchases.
+- **Live-data repair the same day, on the owner's "yes fix all gaps" (2026-12-03).** Written in
+  one `mfWrite` through the app's guarded `saveRemote()` (never `force`), after a dry run on a
+  copy, then checked by reloading the whole document from the server. Every unit move went
+  through `mfTxRemath` (the tap-to-correct maths) and every new instalment mirrors
+  `mfRecordSheet` (amount stored rounded, units from the registrar's amount and NAV, `pid` of the
+  fund's plan). Fixed: one HUF redemption stored at the next week's NAV (units cut too few;
+  `rc` re-derived); two SIP tranches stored with the previous month's NAV (a copied price);
+  three instalment dates moved to the registrar's processing day (weekend/holiday shifts);
+  one SIP's first instalment NAV; and two December instalments that had not been recorded.
+  Afterwards each fund's units equal the registrar's within stamp-duty rounding. Lesson: a
+  pre-filled NAV that is simply accepted can be last month's - when auditing, compare each
+  entry's stored `nav` with the registrar's, not just the amounts.
 
 ## Data durability (do not weaken)
 

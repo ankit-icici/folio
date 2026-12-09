@@ -1463,10 +1463,16 @@ Regular-plan fund data comes from the advisor's portal, `ifaplanet.com` ->
 - Rows labelled "Systematic (Electronic credit)" on the SWP source fund are **SWP payouts
   arriving**, not SIPs. In the app they are modelled as an SWP with a `to` destination.
 - The family layout repeats HUF rows; dedupe before importing.
-- Its portfolio "CAGR" is an average-holding-period shortcut, not XIRR, so it reads higher than
-  the app's money-weighted figure. The app's was verified offline against the same flows and the
-  absolute return matches exactly - the tell that the data agrees and only the method differs.
-  Do not "fix" the app to match a portal's number.
+- **Why its CAGR differs from the app's (CORRECTED 2026-12-09; an earlier note here called it an
+  "average-holding-period shortcut" - that was wrong).** Both use XIRR. The portal's covers only
+  the units **still held** - each remaining purchase lot from its own date to today - so money
+  already withdrawn (with its gain) and fully exited funds drop out. The app's is the
+  **lifetime** XIRR over every recorded flow, withdrawals and exited funds included. Proven
+  on the live data: funds never withdrawn from match to the decimal, and re-running the app's
+  data on the remaining FIFO lots alone reproduced the portal's figure for funds that had
+  withdrawals. The portal also annualises holdings only weeks old, where the app waits 90
+  days. Invested and current value agree. Do not "fix" the app to match a portal's number -
+  they answer different questions.
 
 ### Importing a broker's history
 

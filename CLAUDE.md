@@ -1472,7 +1472,8 @@ Regular-plan fund data comes from the advisor's portal, `ifaplanet.com` ->
   data on the remaining FIFO lots alone reproduced the portal's figure for funds that had
   withdrawals. The portal also annualises holdings only weeks old, where the app waits 90
   days. Invested and current value agree. Do not "fix" the app to match a portal's number -
-  they answer different questions.
+  they answer different questions. Ankit decided (2026-12-09) not to add the portal's
+  held-units XIRR to the app; keep only the lifetime figure - don't offer it again.
 
 ### Importing a broker's history
 

@@ -105,6 +105,10 @@ everyone out - leave them alone.
   `BUILD` is shown at the bottom of the Account sheet — ask for it first when the user reports
   a shipped feature as missing; an installed PWA that is only resumed never re-fetches the page,
   which is exactly how one release went unseen.
+  **Delete only our own old caches** (v104, 2026-12-27): every app at `ankit-icici.github.io`
+  shares one cache store, and until v103 each Folio update wiped the other apps' offline
+  copies. `activate` now touches only `folio-v*` and the old `nivesh-v*`; the release check
+  enforces it.
 - `manifest.webmanifest`, `icon-*.png` — PWA install metadata. **Each icon purpose has its own
   file** (v97): `icon-192/512.png` are `any`, `icon-maskable-192/512.png` are `maskable` (same
   artwork, dark background edge to edge, art inside the 80% safe circle). Until v96 one file was

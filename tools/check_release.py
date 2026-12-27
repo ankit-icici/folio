@@ -4,6 +4,7 @@ Run locally from the repo root:  python3 tools/check_release.py
 
 Checks only what a machine can prove:
   - BUILD in index.html and CACHE in sw.js name the same vN
+  - sw.js deletes only its own old caches, never another app's
   - every file sw.js pre-caches, and every icon/manifest the page links, exists
   - manifest icons: real pixel size = declared size; one file never serves two
     purposes; an "any" and a "maskable" icon at both 192 and 512
@@ -37,6 +38,10 @@ if not build or not cache:
     fail("BUILD (index.html) or CACHE (sw.js) not found")
 elif build.group(1) != cache.group(1):
     fail(f"BUILD {build.group(1)} != CACHE {cache.group(1)} - bump both to the same vN")
+
+# 1b. all the owner's apps share one address, so one cache store: clean up only our own
+if "caches.delete" in sw and "/^(folio|nivesh)-v/.test(k) && k !== CACHE" not in sw:
+    fail("sw.js must delete only caches named folio-v* or nivesh-v*, or it wipes the other apps' offline copies")
 
 # 2. every pre-cached shell file and every linked head asset exists
 shell = re.search(r"const SHELL = \[(.*?)\];", sw, re.S)

@@ -1,7 +1,6 @@
 /* ------------------------------------------------------------------------
-   Mirror of the Apps Script project HEAD. The web app serves this code minus the
-   daily backup email block (added to head 2026-11-27; triggers run head, the web app never calls it)
-   (Apps Script deployment "Version 16"; its own `?action=ping` reports v:18 -
+   Mirror of the Apps Script project HEAD, which is also what the web app serves
+   (Apps Script deployment "Version 17"; its own `?action=ping` reports v:19 -
    the two counters are unrelated, do not try to make them match).
    The editor is the source of truth: re-read it before changing anything.
    ------------------------------------------------------------------------ */
@@ -674,7 +673,7 @@ function setupDailyBackup(){
 
 function doGet(e){
   var p=(e&&e.parameter)||{};
-  if(p.action==='ping') return json_({ok:true,v:18});
+  if(p.action==='ping') return json_({ok:true,v:19});
   var a=auth_(p);
   if(a.err) return json_({error:a.err});
   if(p.action==='login') return json_({ok:true,u:a.u,guest:!!a.guest});
@@ -689,13 +688,26 @@ function doGet(e){
         if(d.mf.sips) for(var k2 in d.mf.sips) if(pv[d.mf.sips[k2].fid]) delete d.mf.sips[k2];
         if(d.mf.swps) for(var k3 in d.mf.swps){ var w=d.mf.swps[k3];
           if(pv[w.fid]) delete d.mf.swps[k3]; else if(w.to&&pv[w.to]) delete w.to; }
-        if(d.mf.txs) for(var k4 in d.mf.txs) if(pv[d.mf.txs[k4].fid]) delete d.mf.txs[k4];
+        if(d.mf.txs) for(var k4 in d.mf.txs){ var x4=d.mf.txs[k4]; if(pv[x4.fid]) delete d.mf.txs[k4];
+          else { delete x4.ml; delete x4.au; delete x4.at; delete x4.ed; } }     /* how an entry got here is the owner's business */
+        if(d.mf.auto){ var no5={}; for(var k5 in d.mf.auto.no||{}) if(k5.indexOf(':')>0) no5[k5]=1; d.mf.auto={on:d.mf.auto.on,no:no5}; }
       }
     }
     var res={data:d,t:new Date().toISOString()};
     if(a.guest) res.guest=true;
     if(p.symbols){ var q=quotes_(p.symbols); if(q) res.quotes=q; }
     return json_(res);
+  }
+  /* the fund houses' emails, as facts: written by the separate "Folio fund mail" script
+     (relay/FundMail.gs) in the account that receives them, and shared view-only with this one.
+     The file id sits in the script property `mail:<username>`; no property = no such feed. */
+  if(p.action==='mail'){
+    if(a.guest) return json_({error:'forbidden'});
+    var mid=props_().getProperty('mail:'+a.u);
+    if(!mid) return json_({mail:null});
+    try{ var mf6=JSON.parse(DriveApp.getFileById(mid).getBlob().getDataAsString()); delete mf6.none;   /* its own list of mails already read */
+      return json_({mail:mf6}); }
+    catch(e5){ return json_({mail:null,err:'unreadable'}); }
   }
   /* market look-ups are public data - the advisor keeps those; only the
      portfolio's own history and every write stay with the owner */

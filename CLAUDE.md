@@ -97,6 +97,8 @@ everyone out - leave them alone.
 
 - `index.html` — the entire app: state, FIFO maths, rendering, sheets, auth, sync, quote polling
 - `relay/Code.gs` — copy of the Apps Script backend (deploy target, not built from here)
+- `relay/FundMail.gs` — a second, separate Apps Script ("Folio fund mail") that lives in the Gmail
+  account the fund houses write to; see *Entries Folio records by itself*
 - `sw.js` — offline shell cache. **Bump `CACHE` on every release, and `BUILD` in `index.html`
   to the same `vN`.** They are the update mechanism, not decoration: the page fetches `sw.js`
   with `no-store` on launch, on every return to the foreground, and every 10 min, and reloads
@@ -121,6 +123,8 @@ everyone out - leave them alone.
   file twice.
 - `tools/excel_smoke.js`, `tools/excel_sync.js`, `tools/excel_extract.js` — the daily Excel's
   release gate, its copy generator and their shared extractor (see *The daily Excel*).
+- `tools/auto_test.js`, `tools/mail_test.js` — the release gate's tests for what Folio records by
+  itself and for the fund-email reader. Invented funds and amounts only: this repo is public.
 - `tools/check_release.py` + `.github/workflows/pages.yml` — the release gate (v97). Every push
   to `main` runs the check, and only a pass is published to Pages; a failure leaves the previous
   build live and GitHub emails the owner. It tests the BUILD/CACHE pair, every pre-cached and
@@ -145,6 +149,7 @@ Backend actions (`?u=<username>&p=<pin>` on every authed call):
   `txns`, `history`, `esops`, `mf`, `savedAt`, not just stocks/txns. Pass `&symbols=A,B` to get
   prices in the same round trip. A guest reply has `guest:true` and is missing `esops` and every
   private fund.
+- `GET action=mail` → `{mail:<facts>|null}` - what the fund-email reader found (v19, owner only)
 - `GET action=quotes&symbols=A,B` → live NSE prices, server-cached 45 s
 - `GET action=snapshots` / `GET action=snapshot&day=YYYY-MM-DD|YYYY-MM` → restore points
 - `POST {action:'register'}` / `{action:'save', data, force?}` / `{action:'unregister'}`
@@ -156,8 +161,8 @@ Backend actions (`?u=<username>&p=<pin>` on every authed call):
   Refused if the new PIN equals the current one or the advisor's. The advisor PIN is unaffected
   (guests resolve through the owner's stored hash, which is updated in step)
 
-The web app now serves the same code as head (Apps Script deployment **"Version 16"**, whose
-`?action=ping` answers **v:18** - two unrelated counters; do not try to align them). The
+The web app now serves the same code as head (Apps Script deployment **"Version 17"**, whose
+`?action=ping` answers **v:19** - two unrelated counters; do not try to align them). The
 head-vs-deployed split described under *Monthly off-Drive backup* is therefore closed: deploying
 head was safe because the owner's authorisation already covered the Mail and Trigger scopes. A *guest* (advisor-PIN) session may read
 `load`, `search` and `quotes` only; `snapshots`/`snapshot` and every POST return `forbidden`,
@@ -416,7 +421,7 @@ preserved across edits — see the booked-P&L section for `rc`.
   against the source fund this month is flagged DUE, counted on the SWPs sub-tab, and gets a
   one-tap "Record this month's payout".
   - `mfRecordSwpSheet(id)` is the payout mirror of `mfRecordSheet`: amount/date/NAV pre-filled
-    but editable, cuts `amt/nav` units, releases cost at average (the same maths as Redeem),
+    but editable, cuts `amt/nav` units, releases cost (at average until v106, oldest units first since),
     writes `{kind:'swp', pid}`. Paying out everything leaves the fund at `units:0, inv:0` —
     closed, still counted. It never posts the landing side: when the plan has `to`, the sheet
     says to record arrivals on the destination fund, with their real dates and amounts.
@@ -585,6 +590,66 @@ preserved across edits — see the booked-P&L section for `rc`.
   `day` if earlier) and falls back to the full history. `mfNavLo[code]` (stored as `lo`) is how far
   back the copy reaches, and `mfNavCovers` checks both ends, so an earlier entry added later
   triggers one fresh, longer download instead of reading as unpriceable.
+
+### Entries Folio records by itself (v107, owner asked 2026-12-28)
+
+"Is it possible that folio app matches everything from my advisors app by itself everyday without
+claude api cost" - then "Yes, build both". No AI and no paid service is involved.
+
+- **Way 1, the plans.** `mfAutoWork` records every SIP/SWP instalment at the official NAV of the
+  first trading day on or after its day, once that NAV is published. Units: a purchase is
+  `amt/1.00005/nav` (0.005% stamp duty), a payout `amt/nav`, to 3 decimals. Checked against the
+  portal on 2026-12-28: 211 of 211 transactions had the official NAV and those units; 67 of 69
+  plan dates were as predicted (one fund house once processed a day late).
+- **Way 2, the emails.** `relay/FundMail.gs` runs every 6 hours in the account that receives the
+  fund emails, read-only on mail, no send or delete permission. It writes facts (never the mail
+  text) to one Drive file shared view-only with the backend's account. `action=mail` returns it;
+  the backend finds it through the script property `mail:<username>`. Emails confirm an entry
+  (`ml`), correct one Folio made (`au`), and add what no plan knows: one-off purchases and
+  withdrawals. An email without a NAV or units gets them from the official feed.
+- **The app does the recording, not the server.** The document is saved whole, last writer wins, so
+  a server-side entry would be lost to any open tab. So entries appear when the app is opened, and
+  the daily backup and Excel show them from the next save. Do not move this to the server.
+- `mfAutoRun` loads the newest copy first if its own is over 15 seconds old, works on a copy, and
+  applies everything in one synchronous step: **never put an `await` between the copy and the
+  write** (an independent review proved it wiped an entry typed during a price outage). It never
+  runs for a guest, while a sheet is open or while a save is pending. A load that
+  finds something changed here meanwhile merges (see *Two copies at once* below).
+- **Never guessed:** an entry he typed is never changed. A difference, an unknown fund, two funds
+  with one name, a name that is only a shortened form of the other without a price to prove it, a
+  price that is not the official one, an amount that differs from the plan's at the plan's time (a
+  stepped-up SIP, or separate money?), an entry he had removed, more units than held, something much like an
+  existing entry, or an email it cannot read is listed under *To check* on the Portfolio tab.
+- **Removed means removed.** `mfTxForget` notes `<plan>:<month>` and the email ids in
+  `meta.mf.auto.no`. Every delete path must go through it. `auto.on` is the date before which
+  nothing is touched, set on the first run.
+- New tx fields: `au` made by Folio, `at` when, `im` the plan month it answers for (an instalment
+  due on the 31st can land next month), `ml` email ids ("owner" = he vouched for it), `mv` a
+  deposit that moved units, `load` exit load. New plan fields: `from`, `end`.
+- **One entry answers for one plan** (`mfPaidBy`). A tagged entry answers for its own plan whatever
+  fund the plan points at now; an untagged one (or one whose plan was deleted) for a plan of its
+  fund with the same amount. The old rule, any untagged entry on the fund, would now cancel a real
+  instalment instead of a reminder.
+- **Editing a plan must go through `mfPlanFrom`.** It pins past months to the plan and moves `from`,
+  so a new fund, day or amount, a restart or a removed end date never fills in old months.
+- **A withdrawal releases the cost of the oldest units** (`mfSoldCost`), in the automatic path and
+  both sheets. Until v106 it was the average, and "invested" drifted from the advisor's app with
+  every SWP. If a fund's records do not add up to its units, the average is still used.
+- An email counts only when Gmail's own check (`mailSigned_`) shows the registrar's domain signed it.
+- Exit load: units sold are `(amt+load)/nav` and the load comes off the gain, in `mfFifo` and
+  `mfLumpFate`. Nothing before v107 has a `load`, so old entries price exactly as before.
+- Gmail allows a script only so many reads a minute (the first real run hit it): `mailGet_` waits and
+  retries, progress is saved, and mails that are not transactions are remembered in `none`, which
+  `action=mail` strips. A first 400-day read that says "emails left" must simply be run again.
+- **When a fund house changes its email layout**, that email shows up under *To check* as unread.
+  Add its pattern to `MAIL_RULES`, a made-up sample to `tools/mail_test.js`, and paste the file into
+  the "Folio fund mail" project (no deployment: the timer runs the saved code).
+
+**Two copies at once (v107).** The document is saved whole, so an old copy can undo another phone's work. `loadRemote` runs one
+load at a time and, when something was changed here meanwhile, merges three ways (`mergeDoc`: base = what we had when asking;
+`units` and `inv` take both changes) and saves the merged copy back. `saveNow` waits for a load on its way (15 s at most, not when
+the app is hidden). Anything that awaits before writing must check afterwards that its sheet is still open (`sheetNo`, `mfLotsGo`)
+and re-read the fund. `mfCheckDo` reloads, reworks everything (`mfAutoTry`) and acts only if the same question still stands.
 
 ### Booked P&L for the current FY (Home hero, v87-v90)
 
@@ -1311,8 +1376,8 @@ project **head**, and time-driven triggers run head. The web app used to serve a
 so `?action=ping` answered a lower number than head - that gap was the design, not drift: it kept
 the live app from ever being blocked on scopes it had not been granted. The owner's authorisation
 turned out to already cover Mail + Trigger, so the split was closed and **the web app now serves
-the same code as head** (see *Architecture*): deployment **"Version 16"**, `?action=ping` answers
-**v:18** - two unrelated counters, do not try to align them. Verified live on 2026-09-17.
+the same code as head** (see *Architecture*): deployment **"Version 17"**, `?action=ping` answers
+**v:19** - two unrelated counters, do not try to align them. Verified live on 2026-12-28.
 Redeploying head is still never worth doing mid-market-day.
 
 **Verified end to end on 2026-09-11**, not just by reading code: the trigger was installed and

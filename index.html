@@ -154,6 +154,8 @@ header{display:flex;align-items:center;justify-content:space-between;padding:cal
 .kv .v small{font-size:11px;color:var(--muted)}
 .g9 .r{text-align:right}
 .acts{display:flex;border-top:1px solid var(--line2)}
+.tdot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--gold);margin-left:5px;vertical-align:middle}
+.mfck>div+div{border-top:8px solid var(--bg)}
 .acts button{flex:1;padding:11px 0;font-size:10.5px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);border-left:1px solid var(--line2)}
 .acts button:first-child{border-left:0}
 .acts .buy{color:var(--gold)} .acts .sell{color:var(--loss)}
@@ -460,7 +462,7 @@ const ERRS={unauthorized:"Wrong username or PIN.",locked:"Too many attempts — 
   same_as_owner:"That is your own PIN — pick a different one for your advisor.",
   forbidden:"This login can only look, not change."};
 const errMsg=c=>ERRS[c]||("Error: "+c);
-let stocks={}, txns={}, meta={}, ready=false, live=false, sheetOpen=false;
+let stocks={}, txns={}, meta={}, ready=false, live=false, sheetOpen=false, sheetNo=0;
 let sync="init", failCount=0, lastQuotes=null;   /* init | live | off */
 const INDICES=[{s:"^NSEI",n:"NIFTY 50"},{s:"^BSESN",n:"SENSEX"}];
 /* ESOPs are ICICI Bank shares, deliberately kept out of stocks{} - priced on their own */
@@ -474,8 +476,8 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v106";   /* keep in step with CACHE in sw.js - shown in Account */
-let saveTimer=null, pendingSave=false;
+const BUILD="v107";   /* keep in step with CACHE in sw.js - shown in Account */
+let saveTimer=null, pendingSave=false, editSeq=0;   /* editSeq: how many times something changed here */
 
 /* ---------- utils ---------- */
 const $=s=>document.querySelector(s);
@@ -531,6 +533,10 @@ function liveDoc(){
 }
 async function saveNow(force){
   if(isGuest()||Date.now()<backoffUntil){ pendingSave=false; return; }
+  /* the document is saved whole: saving the old copy now would undo what another phone just did */
+  if(loadP&&!document.hidden) await Promise.race([loadP,new Promise(r=>setTimeout(r,15e3))]);
+  if(!AUTH) return;
+  const seq=editSeq;
   try{
     const body=JSON.stringify({action:"save",force:force===true,
       data:{...liveDoc(),savedAt:new Date().toISOString()}});
@@ -538,7 +544,7 @@ async function saveNow(force){
        keepalive bodies over 64KB outright - a large document must go without it */
     const r=await fetch(api(""),{method:"POST",headers:{"Content-Type":"text/plain"},
       body,keepalive:body.length<60000});
-    const j=await r.json(); pendingSave=!j.saved;
+    const j=await r.json(); pendingSave=!j.saved||seq!==editSeq;   /* changed again meanwhile: that is still to be saved */
     if(j.error==="suspicious_save"){
       const st=$("#status");
       if(st){ st.style.display="block";
@@ -553,7 +559,7 @@ async function saveNow(force){
 function saveRemote(force){
   if(!AUTH||isGuest()) return;
   cacheLocal();
-  clearTimeout(saveTimer); pendingSave=true; renderHeroOnly();
+  clearTimeout(saveTimer); pendingSave=true; editSeq++; renderHeroOnly();
   saveTimer=setTimeout(()=>saveNow(force),1200);
 }
 let lastLoadAt=0, backoffUntil=0;
@@ -568,19 +574,39 @@ function authGone(err){
   }
   return false;
 }
-async function loadRemote(){
+/* Something was changed here while a fresh copy was on its way: keep both. `base` is what this
+   device had when it asked, `mine` what it has now, `theirs` the copy that came. What changed here
+   wins, everything else comes from the fresh copy; a fund's units and cost take both changes. */
+function mergeDoc(base,mine,theirs,key){
+  const J=JSON.stringify, obj=x=>x&&typeof x==="object"&&!Array.isArray(x);
+  if(J(mine)===J(base)) return theirs;
+  if(J(theirs)===J(base)) return mine;
+  if((key==="units"||key==="inv")&&[base,mine,theirs].every(x=>typeof x==="number")) return Math.max(0,+(theirs+mine-base).toFixed(4));
+  if(!obj(mine)||!obj(theirs)) return mine;
+  const out={}, b=obj(base)?base:{};
+  for(const k of new Set([...Object.keys(theirs),...Object.keys(mine)])){ const v=mergeDoc(b[k],mine[k],theirs[k],k); if(v!==undefined) out[k]=v; }
+  return out;
+}
+let loadP=null;                                    /* the load on its way: a save waits for it, see saveNow */
+function loadRemote(){ return loadP||(loadP=loadRemote_().finally(()=>{ loadP=null; })); }
+async function loadRemote_(){
   if(!AUTH||Date.now()<backoffUntil) return false;
+  const who=AUTH.u, seq=editSeq, base=JSON.stringify(liveDoc());
   try{
     const syms=[...new Set(Object.values(stocks).map(s=>s.symbol).filter(Boolean).concat(esopSyms()))].concat(INDICES.map(i=>i.s));
     const r=await fetch(api("action=load&symbols="+syms.join(",")));
     const j=await r.json();
+    if(!AUTH||AUTH.u!==who) return false;
     if(j.error){ ready=true; live=false; sync="off"; authGone(j.error); return false; }
     if(j.guest&&!AUTH.g){ AUTH.g=1; try{localStorage.setItem("nivesh_auth",JSON.stringify(AUTH));}catch(e2){} }
+    const both=!!j.data&&editSeq!==seq;
+    if(both) j.data=mergeDoc(JSON.parse(base),JSON.parse(JSON.stringify(liveDoc())),j.data);
     if(j.data){ stocks=j.data.stocks||{}; txns=j.data.txns||{};
       if(j.data.history) meta.history=j.data.history;
       if(j.data.esops) meta.esops=j.data.esops;
       if(j.data.mf) meta.mf=j.data.mf;
       if(j.data.watch) meta.watch=j.data.watch; }
+    if(both) saveRemote();                /* the old copy may have been saved already (screen locked mid-load) */
     if(j.quotes&&Object.keys(j.quotes).length){        /* relay bundled prices in - no 2nd trip */
       lastQuotes=j.quotes;
       for(const i of INDICES) if(j.quotes[i.s]) idx[i.s]=j.quotes[i.s];
@@ -650,8 +676,9 @@ document.addEventListener("visibilitychange",async()=>{
   if(AUTH&&!sheetOpen&&!pendingSave&&Date.now()-lastLoadAt>120000){ await loadRemote(); safeRender(); }
   pollQuotes();
   checkBuild();
-  mfSyncNav();
+  mfSyncNav().then(mfAutoRun);
 });
+setInterval(()=>{ if(!document.hidden) mfAutoRun(); },900000);
 /* An installed PWA that is only resumed never re-fetches index.html, so it can sit
    on an old build for days. Compare the served build with ours and reload. */
 let newBuild=null, buildAt=0;
@@ -1044,7 +1071,7 @@ function render(){
     :(v==="mf"?'<nav class="seg sub" role="tablist">'+
     /* the SIPs tab carries the count of unrecorded instalments, so the nudge is visible
        from the Funds tab without having to go looking for it */
-    [["port","Portfolio"],["sip","SIPs"+(sipDue().length?" ("+sipDue().length+")":"")],
+    [["port","Portfolio"+(mfChecks.length?'<i class="tdot" role="img" aria-label="something to check"></i>':"")],["sip","SIPs"+(sipDue().length?" ("+sipDue().length+")":"")],
      ["swp","SWPs"+(swpDue().length?" ("+swpDue().length+")":"")],["tx","Lumpsum"]].map(o=>
       '<button role="tab" aria-selected="'+(mfTab===o[0])+'" data-mtab="'+o[0]+'">'+o[1]+'</button>').join("")+'</nav>':"");
   h.innerHTML=v==="home"?homeHeroHTML(totals(list)):(v==="stocks"?heroHTML(totals(list)):(v==="mf"?mfHeroHTML():""));
@@ -2032,10 +2059,11 @@ function mfTxRow(t,showFund){
   const nv=+t.nav>0?+t.nav:null;
   const navH=!showFund&&(nv||f.code)
     ?'<div class="fs mono"'+(nv?'':' data-txnav="'+esc(t.fid)+':'+esc(t.date||"")+'"')+'>NAV '+(nv?price(nv):'…')+'</div>':"";
+  const src=showFund||isGuest()?"":t.ed?"changed by you":t.ml&&t.ml!=="owner"?"\u2713 matches the fund\u2019s email":t.au?"recorded from your plan":"";
   return '<div class="fr"><div class="fl">'+
     '<div class="fn"><span class="nw">'+esc(showFund?f.name:dl)+'</span>'+
       '<span class="tag '+k[1]+'">'+k[0]+'</span></div>'+
-    (showFund?'<div class="fs mono">'+esc(dl)+'</div>':navH)+'</div>'+
+    (showFund?'<div class="fs mono">'+esc(dl)+'</div>':navH)+(src?'<div class="fs">'+src+'</div>':"")+'</div>'+
     '<div class="fa mono '+(outg?"gain":"")+'">'+(outg?"+":"−")+rupee(+t.amt||0)+'</div></div>';
 }
 function mfFundTxHTML(id){
@@ -2112,7 +2140,7 @@ function mfPortHTML(){
       'NAVs refresh from AMFI once a day.</p>';
 }
 function mfHTML(){
-  if(mfTab==="port") return mfPortHTML();
+  if(mfTab==="port") return mfAutoHTML()+mfPortHTML();
   if(mfTab==="sip"||mfTab==="swp") return mfPlansHTML(mfTab);
   return mfTxOnlyHTML();
 }
@@ -2197,11 +2225,13 @@ function mfTxOnlyHTML(){
    hand. Deliberately COMPUTED and never auto-cleared - rendering must not trigger a save, so an
    elapsed pause simply stops counting instead of rewriting the record. Pausing changes nothing
    that already happened: units, cost basis and every past transaction are untouched. */
-const sipPaused=s=>{
+const planEnded=s=>!!(s&&s.end&&s.end<today());
+const planHeld=s=>{
   const p=s&&s.pause; if(!p) return false;
   if(p===1||p===true) return true;
   return today().slice(0,7)<String(p);
 };
+const sipPaused=s=>planEnded(s)||planHeld(s);      /* ended: its last instalment is behind it */
 /* the next 24 months as restart choices - a pause that never ends is the other option, and is
    the empty value rather than a month */
 function pauseMonthOpts(sel){
@@ -2215,38 +2245,31 @@ function pauseMonthOpts(sel){
 }
 const pauseLabel=s=>{
   const p=s&&s.pause;
+  if(planEnded(s)) return "ended on "+mfNice(s.end);
   return (p===1||p===true)?"paused until you turn it back on":"paused until "+monthName(String(p));
 };
 /* Both kinds can be due - a SIP is money in that has not been recorded, an SWP is money out
    whose units are still showing. A tx tagged with the plan's own id (pid - the record sheets
    write it) answers only for that plan, so two tranches into the same fund nag separately.
-   An untagged tx (a lumpsum, a redemption, anything from before v82) answers for every plan
-   on the fund, which keeps the v80 rule: money already accounted for is never nagged about. */
+   An untagged tx answers for a plan only when its amount is the plan's own (v107). Until v106
+   ANY untagged tx did, which only silenced a reminder; now that Folio records instalments by
+   itself, a one-off deposit early in the month would have silently cancelled that month's SIP. */
 function planStatus(kind){
-  const t=today(), ym=t.slice(0,7), dom=+t.slice(8,10);
-  const F=mfunds(), TX=Object.values(mfTxs());
+  const t=today(), ym=t.slice(0,7);
+  const F=mfunds(), no=(meta.mf&&meta.mf.auto&&meta.mf.auto.no)||{};
   const plans=kind==="sip"?mfSips():mfSwps();
-  const K=kind==="sip"?{sip:1,in:1}:{swp:1,out:1};
-  /* how many LIVE plans of this kind sit on each fund - an untagged payment can only be
-     attributed with confidence when there is exactly one candidate */
-  const nLive={};
-  for(const s of Object.values(plans)) if(!sipPaused(s)) nLive[s.fid]=(nLive[s.fid]||0)+1;
   let total=0; const due=[], left=[], done=[];
   for(const [id,s] of Object.entries(plans)){
     const f=F[s.fid]; if(!f) continue;
     if(sipPaused(s)) continue;                       /* no money is moving - not expected */
+    const day=planDay(ym,s.day);
+    if((s.from&&day<s.from)||(s.end&&day>s.end)) continue;   /* not started, or over, by this month's day */
+    const paid=mfPlanPaid(meta.mf,id,s,kind,ym);
+    if(!paid&&no[id+":"+ym]) continue;               /* he removed this month's entry: nothing is expected */
     total++;
-    const pay=TX.filter(t2=>t2.fid===s.fid&&K[t2.kind]&&String(t2.date||"").slice(0,7)===ym);
-    if(pay.some(t2=>!t2.pid||t2.pid===id)){          /* the v82 rule, unchanged */
-      /* ...but only call it DONE when the payment is positively THIS plan's: tagged to it, or
-         the fund carries a single live plan, so there is nothing to confuse it with. On a fund
-         with several plans an untagged payment still silences the nag (v82) but must not claim
-         any one of them is recorded - that is what stranded two real instalments in Sept 2026. */
-      if(pay.some(t2=>t2.pid===id)||nLive[s.fid]===1) done.push({id,s,f});
-      continue;
-    }
+    if(paid){ done.push({id,s,f}); continue; }
     left.push({id,s,f});                             /* not recorded this month yet */
-    if((+s.day||1)<=dom) due.push({id,s,f});         /* ...and its day has already passed */
+    if(day<=t) due.push({id,s,f});                   /* ...and its day has already passed */
   }
   return {total,due,left,done};
 }
@@ -2429,7 +2452,9 @@ function mfFifo(fid){
        figure with this fund's payouts left out (v96) */
     if(!(nav>0)){ broken=true; if(f.code&&!mfNavCovers(f.code,t.date)) wait=true;
       if(sell) res[id]=null; continue; }
-    const u=amt/nav;
+    /* `load` (v107) = an exit load the fund house kept back: those units were sold too, and the
+       load comes off the gain. No entry before v107 has one. */
+    const load=sell?+t.load||0:0, u=(amt+load)/nav;
     if(!sell){ lots.push({q:u,p:nav,d:t.date}); continue; }
     let r=u,cL=0,cS=0,uL=0,uS=0;
     while(r>1e-9&&lots.length){
@@ -2441,7 +2466,7 @@ function mfFifo(fid){
     }
     /* dust = NAV-rounding residue; anything larger is a redemption the records cannot cover */
     if(r>Math.max(0.01,u*1e-4)){ res[id]=null; broken=true; continue; }
-    res[id]={long:uL*nav-cL, short:uS*nav-cS};
+    res[id]={long:uL*nav-cL-(load?load*uL/u:0), short:uS*nav-cS-(load?load*uS/u:0)};
   }
   const endU=lots.reduce((a,l)=>a+l.q,0);
   /* Tolerance measured against the owner's real funds on 2026-09-18: two multi-year SIP
@@ -2481,12 +2506,12 @@ function mfLumpFate(fid){
     const sell=t.kind==="swp"||t.kind==="out";
     const nav=+t.nav>0?+t.nav:(f.code?mfNavCached(f.code,t.date):null);
     if(!(nav>0)) return !f.code?{nofeed:true}:!mfNavCovers(f.code,t.date)?{wait:true}:null;
-    const u=amt/nav;
+    const load=sell?+t.load||0:0, u=(amt+load)/nav, got=load?amt/u:nav;   /* got = what each unit really brought */
     if(!sell){ lots.push({q:u,id}); if(t.kind==="in") fate[id]={held:u,out:0,last:"",buy:nav}; continue; }
     let r=u;
     while(r>1e-9&&lots.length){
       const l=lots[0],take=Math.min(l.q,r), z=fate[l.id];
-      if(z){ z.held-=take; z.out+=take*nav; z.last=t.date; }
+      if(z){ z.held-=take; z.out+=take*got; z.last=t.date; }
       l.q-=take; r-=take;
       if(l.q<=1e-9) lots.shift();
     }
@@ -2606,8 +2631,7 @@ function mfRecordSheet(id){
   if(maskGuard()) return;
   const s=mfSips()[id]; if(!s) return;
   const f=mfunds()[s.fid]; if(!f) return;
-  const t=today(), day=Math.min(Math.max(1,+s.day||1),28);
-  const d0=t.slice(0,7)+"-"+String(day).padStart(2,"0");
+  const d0=planDay(today().slice(0,7),s.day);
   openSheet("Record instalment",
     '<p class="hint" style="margin-top:4px">Into <b style="color:var(--ink)">'+esc(f.name)+'</b>. '+
       'This adds the money to your returns and the units to the fund.</p>'+
@@ -2637,13 +2661,13 @@ function mfRecordSheet(id){
       const g=M.funds[s.fid]; if(!g) return;
       g.units=+(((+g.units||0)+amt/nav).toFixed(4));
       g.inv=Math.round((+g.inv||0)+amt);
-      M.txs[uid()]={fid:s.fid,kind:"sip",amt:Math.round(amt),nav,date:d,pid:id};
+      M.txs[uid()]={fid:s.fid,kind:"sip",amt:Math.round(amt),nav,date:d,pid:id,im:mfInstalMonth(M,id,s,"sip",d)};
     });
     closeSheet(); setTab("mf");
   });
 }
 /* The SWP mirror of the instalment sheet: one payout, confirmed rather than assumed. Units
-   and cost basis leave the fund at average cost - the same maths as Redeem - and the money out
+   and the cost of the oldest units leave the fund - the same maths as Redeem - and the money out
    is written as a 'swp' tx (tagged with the plan id) so the returns see it. When the plan feeds
    another fund, nothing is posted there automatically: the landing purchases can arrive on
    other days and in other amounts, so they are recorded on the receiving fund itself - set
@@ -2655,8 +2679,7 @@ function mfRecordSwpSheet(id){
   const f=mfunds()[s.fid]; if(!f) return;
   const nav0=+f.nav||0, uHave=+f.units||0, invHave=+f.inv||0;
   if(!(uHave>0)||!(nav0>0)){ openSheet("Record payout",'<p class="hint">This fund has no units or no NAV yet \u2014 it needs both before a payout can be recorded.</p>'); return; }
-  const t=today(), day=Math.min(Math.max(1,+s.day||1),28);
-  const d0=t.slice(0,7)+"-"+String(day).padStart(2,"0");
+  const d0=planDay(today().slice(0,7),s.day);
   const dest=s.to?mfunds()[s.to]:null;
   openSheet("Record payout",
     '<p class="hint" style="margin-top:4px">Out of <b style="color:var(--ink)">'+esc(f.name)+'</b>. '+
@@ -2672,8 +2695,9 @@ function mfRecordSwpSheet(id){
   const calc=()=>{
     const a=parseFloat($("#rsA").value), n=parseFloat($("#rsN").value);
     if(!(a>0)||!(n>0)) return null;
+    const g=mfunds()[s.fid]||f, uHave=+g.units||0, invHave=+g.inv||0;   /* as they are now, not when the sheet opened */
     let units=a/n; const over=mfOver(units,uHave,n); if(units>uHave) units=uHave;
-    const cost=invHave*(units/uHave);
+    const cost=units>=uHave?invHave:mfSoldCost(meta.mf,s.fid,units);
     return {units,over,amt:a,cost,gain:a-cost,uLeft:Math.max(0,uHave-units),iLeft:Math.max(0,invHave-cost)};
   };
   const prev=()=>{
@@ -2689,7 +2713,9 @@ function mfRecordSwpSheet(id){
   prev();
   ["#rsA","#rsN"].forEach(sel=>$(sel).addEventListener("input",prev));
   mfNavAuto(f.code,"#rsD","#rsN","#rsNavH",prev);
-  $("#rsGo").addEventListener("click",()=>{
+  mfLotsWarm(s.fid).then(prev);
+  $("#rsGo").addEventListener("click",async e=>{
+    if(!await mfLotsGo(e.currentTarget,s.fid)) return;
     const c=calc(), d=$("#rsD").value;
     if(!c) return showErr("#rsErr","Enter the amount paid out and the NAV it sold at.");
     if(!d) return showErr("#rsErr","Pick the date the payout went out.");
@@ -2700,7 +2726,7 @@ function mfRecordSwpSheet(id){
       const i0=Math.round(+g.inv||0), iLeft=full?0:Math.round(c.iLeft);   /* see mfRedeemSheet on `rc` */
       g.units=full?0:+c.uLeft.toFixed(4);
       g.inv=iLeft;
-      M.txs[uid()]={fid:s.fid,kind:"swp",amt:Math.round(c.amt),nav:parseFloat($("#rsN").value),date:d,pid:id,
+      M.txs[uid()]={fid:s.fid,kind:"swp",amt:Math.round(c.amt),nav:parseFloat($("#rsN").value),date:d,pid:id,im:mfInstalMonth(M,id,s,"swp",d),
         rc:Math.max(0,i0-iLeft),u:+c.units.toFixed(4)};
     });
     closeSheet(); setTab("mf");
@@ -2718,7 +2744,7 @@ function mfPlansHTML(kind){
   /* both kinds can be due: an unrecorded SIP means units missing, an unrecorded SWP means
      units still showing that the AMC has already paid out */
   const due=planDueIds(kind), done=planDoneIds(kind);
-  const nDue=Object.keys(due).length;
+  const nDue=Object.keys(due).length, nHand=Object.keys(due).filter(k=>!(F[items[k].fid]||{}).code).length;
   /* the month at a glance: the gold banner below only covers what is OVERDUE, this line also
      counts the plans whose day has not come yet, so "all recorded" really means all */
   const st=planStatus(kind), W=kind.toUpperCase();
@@ -2732,16 +2758,17 @@ function mfPlansHTML(kind){
     (nDue?'<p class="hint due" style="padding:8px 12px;margin-top:10px;border-radius:12px;'+
       'background:var(--gold-soft);color:var(--gold)"><b>'+nDue+
       (kind==="sip"?(nDue===1?' instalment':' instalments'):(nDue===1?' payout':' payouts'))+
-      ' not recorded yet this month.</b> '+(kind==="sip"
-        ?'Until you record one, the fund keeps its old units and its return is worked out without that money.'
-        :'Until you record one, the fund still shows units the AMC has already paid out.')+'</p>':"")+
+      ' not recorded yet this month.</b> '+(nHand===0
+        ?'Folio records '+(nDue===1?'it':'them')+' by itself once the fund publishes its price for the day, usually within a day or two.'
+        :nHand===nDue?'Record '+(nDue===1?'it':'them')+' by hand: Folio has no price feed for '+(nDue===1?'this fund':'these funds')+'.'
+        :'Folio records most by itself once the price is out; '+nHand+' need'+(nHand===1?'s':'')+' recording by hand, having no price feed.')+'</p>':"")+
     (rows.length?'<div class="elist">'+rows.map(([id,x])=>{
       const f=F[x.fid]||{name:"?"}, t=x.to&&F[x.to], hold=sipPaused(x);
       return '<div'+(hold?' style="opacity:.62"':'')+'>'+
         '<button class="ertop" data-mfplan="'+kind+':'+id+'">'+
         '<div class="el"><b>'+esc(f.name)+(t?' <em class="into">→ '+esc(t.name)+'</em>':"")+
           (mfPrivate(f)?' <span class="tag s">PRIVATE</span>':"")+
-          (hold?' <span class="tag">PAUSED</span>':"")+
+          (hold?' <span class="tag">'+(planEnded(x)?'ENDED':'PAUSED')+'</span>':"")+
           (due[id]?' <span class="tag b">DUE</span>':"")+'</b>'+
         '<span>'+(hold?esc(pauseLabel(x))
                       :'on the '+ord(+x.day||1)+' of every month'+(t?' · lands as a purchase there':''))+'</span></div>'+
@@ -2751,12 +2778,12 @@ function mfPlansHTML(kind){
           :done[id]?'<div class="acts"><span class="hint" style="padding:0 2px">'+W+
              ' recorded this month <span class="gain">✓</span></span></div>'
           :'<div class="acts"><button class="linky" data-mfrec="'+kind+':'+id+'">Record '+(kind==="sip"?'an instalment':'a payout')+'</button></div>')+
-        (hold?'<div class="acts"><button class="buy" data-mfres="'+kind+':'+id+'">Resume it now</button></div>':"")+
+        (hold&&!planEnded(x)?'<div class="acts"><button class="buy" data-mfres="'+kind+':'+id+'">Resume it now</button></div>':"")+
         '</div>';}).join("")+'</div>'
     :'<p class="hint">None recorded.</p>')+
-    (kind==="sip"&&rows.length?'<p class="hint" style="padding:0 4px">A SIP here is a record of your standing '+
-      'instruction — the app never posts one for you. Record each instalment once it actually goes out, so the '+
-      'units and your returns stay true.</p>':"")+
+    (kind==="sip"&&rows.length?'<p class="hint" style="padding:0 4px">Folio records each instalment by itself, at the '+
+      'official price of the day it goes in. If one did not go through, open the fund in Portfolio, tap the entry '+
+      'and remove it; it will not come back.</p>':"")+
     (nPaused?'<p class="hint" style="padding:0 4px">'+nPaused+(nPaused===1?' plan is':' plans are')+
       ' paused — left out of the monthly total and never flagged as due. Money already invested is untouched, '+
       'and a plan with a restart month picks itself back up on its own.</p>':"")+
@@ -2819,7 +2846,7 @@ function mfPlanSheet(kind,id){
   if(guestGuard()) return;
   if(id&&maskGuard()) return;
   const items=kind==="sip"?mfSips():mfSwps(), it=id?items[id]:null;
-  const hold=!!(it&&sipPaused(it));
+  const hold=!!(it&&planHeld(it));
   const F=Object.entries(mfunds());
   /* A plan may name a fund you do not hold yet - starting a SIP is usually the first thing
      that happens, before there are any units to record. Picking "not in my list yet" creates
@@ -2837,6 +2864,9 @@ function mfPlanSheet(kind,id){
     '</div>'+
     '<div class="f2"><div class="f"><label>Amount per month</label><input id="pA" class="mono" inputmode="decimal" value="'+(it?it.amt:"")+'"></div>'+
     '<div class="f"><label>Day of month</label><input id="pD" class="mono" inputmode="numeric" value="'+(it?it.day:"")+'"></div></div>'+
+    '<div class="f2">'+(it?'':'<div class="f"><label>First one on</label><input id="pS" type="date"></div>')+
+    '<div class="f"><label>Last one on (optional)</label><input id="pE" type="date" value="'+esc(it&&it.end||"")+'"></div></div>'+
+    '<p class="hint" style="margin-top:6px">Folio records each one by itself, at the fund\u2019s official price for the day'+(it?'. A change here covers every instalment not recorded yet':', from the first date')+'.</p>'+
     (kind==="swp"?'<div class="f"><label>Goes into (optional)</label><select id="pT"><option value="">— paid out as cash —</option>'+
       F.map(([k,f])=>'<option value="'+k+'"'+(it&&it.to===k?" selected":"")+'>'+esc(f.name)+'</option>').join("")+'</select></div>'+
       '<p class="hint" style="margin-top:6px">Pick a fund when this SWP feeds a purchase there — the money moves between funds instead of coming to you.</p>':"")+
@@ -2863,6 +2893,12 @@ function mfPlanSheet(kind,id){
     hold2=b.dataset.v==="1";
     $("#pHoldT").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b?"true":"false"));
     $("#pHoldBox").style.display=hold2?"block":"none";});
+  /* the first date follows the day typed until it is set by hand */
+  const pS=$("#pS"); let sSet=false;
+  if(pS){ pS.addEventListener("input",()=>{ sSet=true; });
+    $("#pD").addEventListener("input",()=>{ const d=parseInt($("#pD").value,10); if(sSet) return;
+      if(!(d>=1&&d<=31)){ pS.value=""; return; }
+      const t=today(), a=planDay(t.slice(0,7),d); pS.value=a>=t?a:planDay(ymAdd(t.slice(0,7),1),d); }); }
   const drawNPick=()=>{const el=$("#pNPick"); if(!el) return;
     el.innerHTML=npick?'<div class="picked"><span class="ok">✓</span> <b>'+esc(npick.name)+'</b>'+
       (npick.nav?'<span class="pl">NAV '+price(+npick.nav)+'</span>':"")+'</div>'
@@ -2904,6 +2940,9 @@ function mfPlanSheet(kind,id){
     if(isNew&&!nm) return showErr("#pErr","Name the new fund, or pick one from your list.");
     if(!fid||!(amt>0)||!(day>=1&&day<=31)) return showErr("#pErr","Fund, monthly amount and a day 1–31 are required.");
     const to=kind==="swp"&&$("#pT")?$("#pT").value:"";
+    const end=$("#pE").value, first=pS?pS.value:"";
+    if(pS&&!first) return showErr("#pErr","Pick the date of the first one.");
+    if(end&&first&&end<first) return showErr("#pErr","The last date is before the first one.");
     mfWrite(M=>{
       if(isNew){ fid=uid();
         M.funds[fid]={name:nm,units:0,inv:0,
@@ -2912,7 +2951,9 @@ function mfPlanSheet(kind,id){
          rather than leaving a stale month behind */
       const pause=hold2?($("#pHM").value||1):null;
       const k=id||uid();
-      M[kind==="sip"?"sips":"swps"][k]={fid,amt,day,...(to&&to!==fid?{to}:{}),...(pause?{pause}:{})};
+      const from=it?mfPlanFrom(M,id,it,kind,{fid,day,hold:hold2,end}):first;
+      M[kind==="sip"?"sips":"swps"][k]={fid,amt,day,...(to&&to!==fid?{to}:{}),...(pause?{pause}:{}),
+        ...(from?{from}:{}),...(end?{end}:{})};
     });
     mfSyncAt=0; closeSheet(); setTab("mf"); mfSyncNav();
   });
@@ -2935,7 +2976,7 @@ function mfPlanSheet(kind,id){
    the fund, where there is no average left to use. Without it the maths is what it always was. */
 function mfTxRemath(kind,U,I,oldAmt,navOld,edit,rcOld,uOld){
   if(!(navOld>0)||!(oldAmt>0)) return null;
-  const u0=kind!=="sip"&&+uOld>0?+uOld:oldAmt/navOld;   /* `uOld`: the units it really sold, when saved */
+  const u0=+uOld>0?+uOld:oldAmt/navOld;   /* `uOld`: the units it really sold, when saved */
   let u,i;
   if(kind==="sip"){ u=U-u0; i=I-oldAmt; }
   const perU=kind!=="sip"&&rcOld!=null&&isFinite(+rcOld)&&+rcOld>=0?+rcOld/u0:null;
@@ -2951,7 +2992,7 @@ function mfTxRemath(kind,U,I,oldAmt,navOld,edit,rcOld,uOld){
   if(edit){
     const a2=+edit.amt, n2=+edit.nav;
     if(!(a2>0)||!(n2>0)) return null;
-    if(kind==="sip"){ u+=a2/n2; i+=a2; }
+    if(kind==="sip"){ u+=+edit.u>0?+edit.u:a2/n2; i+=a2; }
     else{ let un=+edit.u>0?+edit.u:a2/n2; if(rcOld!=null?mfOver(un,u,n2):un>u*1.0001) return null; if(un>u) un=u;
           const avg2=perU!=null?perU:u>0?i/u:0, iB=i;
           u-=un; i=Math.max(0,i-un*avg2); if(u<0.001){u=0;i=0;}
@@ -2965,25 +3006,29 @@ function mfTxRemath(kind,U,I,oldAmt,navOld,edit,rcOld,uOld){
 /* Did recording this entry move the fund's units? Instalments and payouts always do; a
    withdrawal does when it came through Redeem, which stamps `rc`. A withdrawal without `rc`
    is a diary line (or history typed in from before) and must not move anything when edited. */
-const mfMovedUnits=t=>t.kind==="sip"||t.kind==="swp"||(t.kind==="out"&&t.rc!=null);
+const mfMovedUnits=t=>t.kind==="sip"||t.kind==="swp"||(t.kind==="out"&&t.rc!=null)||(t.kind==="in"&&!!t.mv);   /* `mv`: a deposit Folio recorded, units and all */
 function mfTxUnitSheet(id){
   if(guestGuard()) return;
   if(maskGuard()) return;
   const t0=mfTxs()[id]; if(!t0) return;
   if(!mfMovedUnits(t0)) return mfTxSheet(id);
   const f=mfunds()[t0.fid]; if(!f) return;
-  const isSip=t0.kind==="sip", isOut=t0.kind==="out";
-  const U=+f.units||0, I=+f.inv||0;
+  const isSip=t0.kind==="sip"||t0.kind==="in", isOut=t0.kind==="out";   /* isSip = money in */
+  const U=+f.units||0, I=+f.inv||0, was=JSON.stringify(t0);
+  /* a fresh copy can arrive while this is open: never write sums made on the old one */
+  const moved=()=>{ const g=mfunds()[t0.fid]; return !g||(+g.units||0)!==U||(+g.inv||0)!==I||JSON.stringify(mfTxs()[id])!==was; };
+  const MOVED="This fund changed while the form was open. Close it and open the entry again.";
   let navOld=+t0.nav>0?+t0.nav:0;
   /* Sold by units (or everything): the units are the fact, so a new NAV changes the AMOUNT.
      Entries from before v105 carry no mark, and nothing is guessed about them: their amount
      stays as typed and both boxes are there to correct. */
   const byU=isOut&&!!t0.bu, uSold=+t0.u>0?+t0.u:navOld>0?(+t0.amt||0)/navOld:0;
+  const asIs=(a,n)=>a===+t0.amt&&n===+t0.nav;         /* only the date is changing */
   const remath=(a,n)=>{
-    const same=!isSip&&uSold>0&&Math.abs(a-uSold*n)<=1;     /* same units, to the rupee */
-    return mfTxRemath(t0.kind,U,I,+t0.amt||0,navOld||n,a>0?{amt:a,nav:n,...(same?{u:uSold}:{})}:null,t0.rc,t0.u);
+    const same=(!isSip&&uSold>0&&Math.abs(a-uSold*n)<=1)||(+t0.u>0&&asIs(a,n));     /* same units, to the rupee */
+    return mfTxRemath(isSip?"sip":t0.kind,U,I,+t0.amt||0,navOld||n,a>0?{amt:a,nav:n,...(same?{u:uSold}:{})}:null,t0.rc,t0.u);
   };
-  openSheet(isSip?"Edit instalment":isOut?"Edit withdrawal":"Edit payout",
+  openSheet(t0.kind==="in"?"Edit deposit":isSip?"Edit instalment":isOut?"Edit withdrawal":"Edit payout",
     '<p class="hint" style="margin-top:4px"><b style="color:var(--ink)">'+esc(f.name)+'</b> \u00b7 '+
       (isSip?'money in on ':isOut?'withdrawn on ':'payout on ')+esc(t0.date||"")+'. Fixing it here puts the units and the cost right too.</p>'+
     '<div class="f2"><div class="f"><label>Amount</label><input id="euA" class="mono" inputmode="decimal" value="'+(+t0.amt||0)+'"></div>'+
@@ -3031,12 +3076,17 @@ function mfTxUnitSheet(id){
     const a=parseFloat($("#euA").value), n=parseFloat($("#euN").value), d=$("#euD").value;
     if(!(a>0)||!(n>0)) return showErr("#euErr","Amount and NAV are both needed.");
     if(!d) return showErr("#euErr","Pick the date.");
+    if(moved()) return showErr("#euErr",MOVED);
     const e=remath(a,n);
     if(!e) return showErr("#euErr","That doesn\u2019t fit what the fund holds \u2014 the units would go below zero. Check the amount as well as the NAV.");
     mfWrite(M=>{
       const g=M.funds[t0.fid]; if(!g) return;
       g.units=e.u; g.inv=e.i;
+      /* Folio's own entry moved to another month: that month's instalment is this one, not a missing one */
+      if(t0.au&&t0.pid&&!mfKeepIm(t0,d)&&d.slice(0,7)!==mfTxMonth(t0)&&M.auto) (M.auto.no=M.auto.no||{})[t0.pid+":"+mfTxMonth(t0)]=1;
       M.txs[id]={fid:t0.fid,kind:t0.kind,amt:Math.round(a),nav:n,date:d,...(t0.pid?{pid:t0.pid}:{}),
+        ...(mfKeepIm(t0,d)?{im:t0.im}:{}),...(t0.ml?{ml:t0.ml,...(asIs(a,n)&&d===t0.date?{}:{ed:1})}:{}),...(t0.mv?{mv:1}:{}),
+        ...(asIs(a,n)&&t0.load?{load:t0.load}:{}),...(isSip&&+t0.u>0&&asIs(a,n)?{u:t0.u}:{}),
         ...(e.rc!=null?{rc:e.rc,u:e.sold}:{}),...(byU&&Math.abs(e.sold-uSold)<0.00011?{bu:1}:{})};
     });
     closeSheet(); setTab("mf");
@@ -3044,12 +3094,13 @@ function mfTxUnitSheet(id){
   $("#euDel").addEventListener("click",ev=>{
     const b=ev.currentTarget;
     const n=parseFloat($("#euN").value);
+    if(moved()) return showErr("#euErr",MOVED);
     const e=remath(0,n>0?n:+f.nav||0);
     if(!e) return showErr("#euErr","This can\u2019t be unwound \u2014 the fund no longer holds these units. Use Edit fund to fix the numbers by hand.");
     if(b.dataset.armed!=="1"){ b.dataset.armed="1";
       b.textContent="Sure? Fund goes back to "+qfmt(e.u,3)+" units";
       setTimeout(()=>{b.dataset.armed="";b.textContent="Remove this entry";},3000); return; }
-    mfWrite(M=>{ const g=M.funds[t0.fid]; if(g){ g.units=e.u; g.inv=e.i; } delete M.txs[id]; });
+    mfWrite(M=>{ const g=M.funds[t0.fid]; if(g){ g.units=e.u; g.inv=e.i; } mfTxForget(M,id); });
     closeSheet(); setTab("mf");
   });
 }
@@ -3082,7 +3133,7 @@ function mfTxSheet(id){
     /* an entry carrying `rc` never reaches this sheet (v105): it moved units, so it opens in
        mfTxUnitSheet, which writes a fresh `rc` */
     mfWrite(M=>{ const k=id||uid();
-      M.txs[k]={fid,amt,date:d,kind,...(it&&it.pid?{pid:it.pid}:{}),...(it&&+it.nav>0?{nav:+it.nav}:{})};
+      M.txs[k]={fid,amt,date:d,kind,...(it&&it.pid?{pid:it.pid}:{}),...(it&&mfKeepIm(it,d)?{im:it.im}:{}),...(it&&it.ml?{ml:it.ml,ed:1}:{}),...(it&&+it.nav>0?{nav:+it.nav}:{})};
     });
     closeSheet(); setTab("mf");
   });
@@ -3090,7 +3141,7 @@ function mfTxSheet(id){
   if(del) del.addEventListener("click",e=>{
     const b=e.currentTarget;
     if(b.dataset.armed!=="1"){ b.dataset.armed="1"; b.textContent="Remove it?"; return; }
-    mfWrite(M=>{ delete M.txs[id]; });
+    mfWrite(M=>mfTxForget(M,id));
     closeSheet(); setTab("mf");
   });
 }
@@ -3120,11 +3171,12 @@ function mfRedeemSheet(id){
   const calc=()=>{
     const v=parseFloat($("#rV").value), n=parseFloat($("#rN").value);   /* the price of the day it sold, never assumed to be the latest */
     if(!(v>0)||!(n>0)) return null;
+    const g=mfunds()[id]||f, uHave=+g.units||0, invHave=+g.inv||0;   /* as they are now, not when the sheet opened */
     let units = mode==="units" ? v : v/n;
     const over = mfOver(units,uHave,n);
     if(units>uHave) units=uHave;
     const amt = mode==="units" ? units*n : v;
-    const cost = invHave*(units/uHave);
+    const cost = units>=uHave?invHave:mfSoldCost(meta.mf,id,units);
     return {units,amt,nav:n,over,cost,gain:amt-cost,uLeft:Math.max(0,uHave-units),iLeft:Math.max(0,invHave-cost)};
   };
   const draw=()=>{
@@ -3143,10 +3195,12 @@ function mfRedeemSheet(id){
     $("#rLab").textContent=mode==="units"?"Units redeemed":"Amount received"; draw();});
   ["#rV","#rN"].forEach(sel=>$(sel).addEventListener("input",draw));
   mfNavAuto(f.code,"#rD","#rN","#rNavH",draw);
+  mfLotsWarm(id).then(draw);
   $("#rAll").addEventListener("click",()=>{
     mode="units"; $("#rM").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v==="units"?"true":"false"));
     $("#rLab").textContent="Units redeemed"; $("#rV").value=String(uHave); draw();});
-  $("#rGo").addEventListener("click",()=>{
+  $("#rGo").addEventListener("click",async e=>{
+    if(!await mfLotsGo(e.currentTarget,id)) return;
     const c=calc(), d=$("#rD").value;
     if(!c) return showErr("#rErr","Enter "+(mode==="units"?"the units redeemed":"the amount received")+" and the NAV it sold at.");
     if(!d) return showErr("#rErr","Pick the redemption date.");
@@ -3168,6 +3222,459 @@ function mfRedeemSheet(id){
   });
 }
 
+/* What the units leaving a fund had cost (v107). The oldest units go first, as the registrar, the
+   tax rules and the advisor's app count it. Until v106 a withdrawal released cost at the AVERAGE,
+   so "invested" drifted from the advisor's figure with every SWP (proven on 2026-12-28: this walk
+   gives the portal's figure to within 2 rupees on both funds that had drifted).
+   mfLotsLeft: the purchase lots still held, or null when the records do not add up to the fund's
+   units (then the average is the only honest answer), or {wait:<day>} while prices download. */
+function mfLotsLeft(M,fid){
+  const f=M.funds[fid], lots=[]; if(!f) return null;
+  const list=Object.values(M.txs||{}).filter(t=>t.fid===fid&&t.date).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
+  for(const t of list){
+    if(t.date>today()) return null;                                 /* no price can exist for it: waiting would never end */
+    const amt=+t.amt||0; if(!(amt>0)) continue;
+    const sell=!mfMoneyIn(t), nav=+t.nav>0?+t.nav:(f.code?mfNavCached(f.code,t.date):null);
+    if(!(nav>0)) return f.code&&!mfNavCovers(f.code,t.date)?{wait:t.date}:null;
+    let u=+t.u>0?+t.u:(amt+(sell?+t.load||0:0))/nav;
+    if(!sell){ lots.push({q:u,c:amt/u}); continue; }
+    const slack=Math.max(0.01,u*1e-4);
+    while(u>1e-9&&lots.length){ const l=lots[0], x=Math.min(l.q,u); l.q-=x; u-=x; if(l.q<=1e-9) lots.shift(); }
+    if(u>slack) return null;
+  }
+  const have=lots.reduce((a,l)=>a+l.q,0);
+  return Math.abs(have-(+f.units||0))<=0.25+(+f.units||0)*5e-3+list.length*0.01?lots:null;   /* the tolerance mfFifo proved */
+}
+function mfSoldCost(M,fid,u){
+  const f=M.funds[fid], have=+f.units||0, inv=+f.inv||0, avg=have>0?inv*Math.min(1,u/have):0;
+  const lots=mfLotsLeft(M,fid); if(!Array.isArray(lots)) return avg;
+  let r=u, c=0; for(const l of lots){ const x=Math.min(l.q,r); c+=x*l.c; r-=x; if(r<=1e-9) break; }
+  if(r>1e-9) c+=avg*(r/u);
+  return Math.min(inv,c);
+}
+async function mfLotsWarm(fid){
+  const f=mfunds()[fid], z=f&&mfLotsLeft(meta.mf,fid);
+  if(z&&z.wait) await mfNavFetch(f.code,z.wait);
+}
+/* on a sheet's button: waits for those prices; false = the sheet was closed meanwhile */
+async function mfLotsGo(b,fid){
+  const no=sheetNo, t=b.textContent; b.disabled=true; b.textContent="Working\u2026";
+  await mfLotsWarm(fid); b.disabled=false; b.textContent=t;
+  return no===sheetNo&&sheetOpen;
+}
+
+/* ---------- entries Folio records by itself (v107) ----------
+   Owner, 2026-12-28: "is it possible that folio app matches everything from my advisors app by
+   itself everyday without claude api cost" - then "Yes, build both".
+   Way 1: each SIP/SWP instalment is recorded from its plan, at the official NAV of the first
+          trading day on or after its date.
+   Way 2: the fund houses' own emails (relay/FundMail.gs reads them, `action=mail` hands the
+          facts over) confirm those entries, put a wrong date right, and add what no plan knows
+          about: one-off purchases and withdrawals.
+   Tested against the advisor's portal on 2026-12-28: 211 of 211 transactions had the official
+   NAV and the units it gives; 67 of 69 plan dates were as predicted.
+   Rules that keep it honest:
+   - The app does the recording, not the server: the whole document is saved at once, so a
+     second writer would lose one side's changes. It happens when the app is opened.
+   - An entry he typed himself is never changed by Folio; a difference is listed for him.
+   - An email is used only when its fund is in Folio and its price agrees with the official one.
+   - An entry he removes stays removed (`auto.no`).
+   Fields on a tx: `au` Folio made it, `at` the day it did, `im` the plan month it answers for,
+   `ml` the email(s) behind it ("owner" = he vouched for it), `mv` a deposit that moved units,
+   `load` exit load. On a plan: `from`, `end`. `meta.mf.auto`: `on` = nothing earlier is touched. */
+const mfNice=x=>{ const d=new Date(x+"T00:00:00"); return isNaN(d)?String(x):d.toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"}); };
+const isoAdd=(d,n)=>new Date(Date.parse(d+"T00:00:00Z")+n*864e5).toISOString().slice(0,10);
+const isoGap=(a,b)=>Math.abs(Date.parse(a+"T00:00:00Z")-Date.parse(b+"T00:00:00Z"))/864e5;
+const ymAdd=(ym,n)=>{ const [y,m]=ym.split("-").map(Number); return new Date(Date.UTC(y,m-1+n,1)).toISOString().slice(0,7); };
+/* a plan's date in a month: day 31 means the last day of a shorter one */
+const planDay=(ym,day)=>{ const e=monthEnd(ym), d=ym+"-"+String(Math.min(31,Math.max(1,+day||1))).padStart(2,"0"); return d>e?e:d; };
+/* weekends move to Monday here, because some funds publish a price even on a Sunday */
+const nextWeekday=d=>{ const w=new Date(d+"T00:00:00Z").getUTCDay(); return w===6?isoAdd(d,2):w===0?isoAdd(d,1):d; };
+const mfTxMonth=t=>t.im||String(t.date||"").slice(0,7);
+const mfMoneyIn=t=>t.kind==="sip"||t.kind==="in";
+/* Which recorded entry answers for which plan in a month: {planId: txId}. One entry answers for
+   ONE plan. A tagged entry answers for its own plan, whatever fund that plan points at today. An
+   entry without a tag, or whose plan was deleted (and maybe set up again), goes to a plan of its
+   fund with the same amount; an untagged instalment of another amount to the plan it sits near.
+   One-off money Folio found in an email never answers for a plan. */
+function mfPaidBy(M,kind,ym){
+  const K=kind==="sip"?{sip:1,in:1}:{swp:1,out:1}, P=(kind==="sip"?M.sips:M.swps)||{}, by={}, free=[];
+  for(const [k,t] of Object.entries(M.txs||{})){
+    if(!K[t.kind]||mfTxMonth(t)!==ym) continue;
+    if(t.pid&&P[t.pid]){ if(!by[t.pid]) by[t.pid]=k; }
+    else if(!t.mv&&!(t.au&&t.kind==="out")) free.push([k,t]);
+  }
+  for(const same of [true,false]) for(let i=free.length;i--;){
+    const [k,t]=free[i]; let best=null;
+    if(!same&&(t.pid||t.kind!==kind)) continue;
+    for(const [id,s] of Object.entries(P)){
+      if(by[id]||s.fid!==t.fid||(same&&Math.abs((+t.amt||0)-(+s.amt||0))>2)) continue;
+      const due=planDay(ym,s.day), gap=isoGap(due,t.date);
+      if((s.from&&due<s.from)||(s.end&&due>s.end)||((t.pid||!same)&&gap>10)) continue;
+      if(!best||gap<best.gap) best={id,gap};
+    }
+    if(best){ by[best.id]=k; free.splice(i,1); }
+  }
+  return by;
+}
+const mfPlanPaid=(M,id,s,kind,ym)=>!!mfPaidBy(M,kind,ym)[id];
+/* the plan month an instalment dated `date` belongs to: one due on the 31st can land next month */
+function mfInstalMonth(M,id,s,kind,date){
+  const ym=date.slice(0,7), pv=ymAdd(ym,-1), due=planDay(pv,s.day);
+  return isoGap(due,date)<=10&&planDay(ym,s.day)>date&&!(s.from&&due<s.from)&&!mfPlanPaid(M,id,s,kind,pv)?pv:ym;
+}
+const mfKeepIm=(t,d)=>!!t.im&&(d.slice(0,7)===t.im||(d>t.im&&isoGap(d,monthEnd(t.im))<=12));
+/* A plan is being edited. What it already covered is pinned to it first, so a new amount or fund
+   cannot make a past month look unpaid; and months it stood still, had ended, or belonged to
+   another fund are never filled in afterwards. Returns its new `from`. */
+function mfPlanFrom(M,id,it,kind,to){
+  const T=today(), P=kind==="sip"?M.sips:M.swps, late=(a,b)=>(a||"")>(b||"")?a:b;
+  for(let ym=(M.auto?M.auto.on:mfAutoFrom()).slice(0,7);ym<=T.slice(0,7);ym=ymAdd(ym,1)){
+    const t=M.txs[mfPaidBy(M,kind,ym)[id]];
+    if(t&&!(t.pid&&P[t.pid])){ t.pid=id; t.im=ym; }
+  }
+  let from=it.from;
+  if(planHeld(it)) from=to.hold?from:late(from,T);                 /* still paused: `pause` itself keeps the months out */
+  else if(typeof it.pause==="string") from=late(from,it.pause+"-01");
+  if(planEnded(it)&&(!to.end||to.end>=T)) from=late(from,T);
+  /* this month's day has passed and nothing is recorded yet: the change still covers it */
+  const ym=T.slice(0,7), open=planDay(ym,it.day)<=T&&!mfPlanPaid(M,id,it,kind,ym);
+  if(to.fid!==it.fid) from=late(from,open?ym+"-01":T);
+  else if(+to.day!==+it.day&&planDay(ym,it.day)>T) from=late(from,T);
+  return from;
+}
+/* removing an entry also means: do not bring it back */
+function mfTxForget(M,id){
+  const t=M.txs[id]; if(!t) return;
+  if(t.pid||(t.ml&&t.ml!=="owner")){
+    if(!M.auto) M.auto={on:mfAutoFrom(),no:{}};
+    if(!M.auto.no) M.auto.no={};
+    if(t.pid) M.auto.no[t.pid+":"+mfTxMonth(t)]=1;
+    if(t.ml&&t.ml!=="owner") for(const k of t.ml.split(",")) M.auto.no[k]=1;
+  }
+  delete M.txs[id];
+}
+/* the first run starts at the month's beginning (or the last one's, in a month's first days) */
+const mfAutoFrom=()=>isoAdd(today(),-10).slice(0,7)+"-01";
+/* "ICICI Pru India Opportunities - Regular" and "ICICI Prudential India Opportunities Fund Growth" */
+function mfNameKey(n){
+  return [...new Set(String(n||"").toLowerCase().replace(/&amp;|&/g," ").replace(/\bpru\b/g,"prudential")
+    .replace(/[^a-z0-9]+/g," ").split(" ").filter(w=>w&&!/^(fund|plan|scheme|growth|gr|g|regular|reg|direct|dir|option|the|of|and|fof|mutual|formerly|erstwhile)$/.test(w)))].sort().join(" ");
+}
+const mfDirect=n=>/\bdirect\b/i.test(n)?1:/\b(regular|reg)\b/i.test(n)?0:null;
+/* {ids, sure}: the funds an email can mean. Not `sure` = one name is only a shortened form of the
+   other ("Mid Cap" / "Large & Mid Cap"), which its price must prove, or the owner must say. */
+const mfAliasKey=g=>mfNameKey(g.s)+(g.huf?"|huf":"");
+function mfFactFunds(F,g,alias){
+  const a0=alias&&alias[mfAliasKey(g)]; if(a0&&F[a0]) return {ids:[a0],sure:true};
+  const k=mfNameKey(g.s), kw=k.split(" "), D=mfDirect(g.s);
+  const ok=Object.keys(F).filter(id=>{ const f=F[id];
+    if(g.huf!=null&&!!g.huf!==(f.who==="HUF")) return false;
+    const d=mfDirect(f.name); return D==null||d==null||d===D; });
+  const same=ok.filter(id=>mfNameKey(F[id].name)===k);
+  if(same.length) return {ids:same,sure:true};
+  return {ids:ok.filter(id=>{ const w=mfNameKey(F[id].name).split(" "), [a,b]=w.length<kw.length?[w,kw]:[kw,w];
+    return a.length>=3&&a.every(x=>b.includes(x)); }),sure:false};
+}
+/* The books, one entry at a time. Both return false when the fund cannot absorb it. */
+function mfPutIn(M,k,t,u){
+  const f=M.funds[t.fid];
+  f.units=+((+f.units||0)+u).toFixed(4); f.inv=Math.round((+f.inv||0)+t.amt);
+  M.txs[k]={...t,u:+u.toFixed(4)}; return true;
+}
+function mfTakeOut(M,k,t,u){
+  const f=M.funds[t.fid], have=+f.units||0, i0=Math.round(+f.inv||0);
+  if(!(have>0)||mfOver(u,have,t.nav)) return false;
+  if(u>have) u=have;
+  const left=have-u, full=left<0.001, iLeft=full?0:Math.round(Math.max(0,i0-mfSoldCost(M,t.fid,u)));
+  f.units=full?0:+left.toFixed(4); f.inv=iLeft;
+  M.txs[k]={...t,rc:Math.max(0,i0-iLeft),u:+u.toFixed(4)}; return true;
+}
+function mfAmend(M,k,to){            /* one recorded entry becomes what the fund house says */
+  const t=M.txs[k], f=M.funds[t.fid], buy=mfMoneyIn(t);
+  const moved=mfMovedUnits(t);
+  if(moved){
+    const e=mfTxRemath(buy?"sip":"swp",+f.units||0,+f.inv||0,+t.amt||0,+t.nav||to.nav,{amt:to.amt,nav:to.nav,u:to.u},t.rc,t.u);
+    if(!e) return false;
+    f.units=e.u; f.inv=e.i;
+    t.u=buy?+to.u.toFixed(4):e.sold; if(e.rc!=null) t.rc=e.rc;
+  }
+  t.amt=Math.round(to.amt); t.nav=to.nav; t.date=to.date; t.ml=to.ml; delete t.bu; delete t.ed;
+  if(to.load) t.load=to.load; else delete t.load;
+  return true;
+}
+/* Works on a COPY of meta.mf (`M`) and changes nothing else. `price(code,day)` gives the first
+   official NAV on or after a day: {nav,date}, null = not published yet, undefined = still to
+   be downloaded. Returns what it recorded and what the owner should look at. */
+function mfAutoWork(M,mail,T,price,ready=()=>true){   /* ready(fund): are the prices to cost its units there? */
+  const A=M.auto, no=A.no, posted=[], checks=[], F=M.funds, r3=x=>Math.round(x*1000)/1000;
+  const near2=(a,b)=>Math.abs(a-b)<=2;
+  const claimed={}; for(const [k,t] of Object.entries(M.txs)) if(t.ml) for(const i of String(t.ml).split(",")) claimed[i]=k;
+  const put=(t,u,key)=>{ const k=key&&!M.txs[key]?key:uid();
+    const ok=mfMoneyIn(t)?mfPutIn(M,k,t,u):mfTakeOut(M,k,t,u); if(ok) posted.push(k); return ok; };
+  const held={};                                                    /* plan months waiting for his answer */
+  const okNav=(a,b)=>Math.abs(a-b)<=0.0061;
+
+  /* ---- the emails. Two kinds can describe one transaction (SBI: processed, then paid) ---- */
+  const facts=(mail&&mail.facts)||{}, G=[];
+  for(const [id,x] of Object.entries(facts).sort((a,b)=>a[1].date<b[1].date?-1:a[1].date>b[1].date?1:a[0]<b[0]?-1:1)){
+    if(!mfDayOk(x.date)||x.date<A.on||x.date>T) continue;
+    const g=G.find(g=>g.d===x.d&&g.date===x.date&&!g.kinds.includes(x.t)&&mfNameKey(g.s)===mfNameKey(x.s)&&(g.amt==null||x.amt==null||near2(g.amt,x.amt)));
+    if(g){ g.ids.push(id); g.kinds.push(x.t); for(const k of ["amt","nav","u","load","huf","sys"]) if(g[k]==null&&x[k]!=null) g[k]=x[k]; }
+    else G.push({...x,ids:[id],kinds:[x.t]});
+  }
+  /* `last` = second round. The first settles only what fits exactly, so a transaction of another
+     amount is never measured against a plan that a later email will settle by itself. */
+  const settle=(g,last)=>{
+    const buy=g.d==="b", kind=buy?"sip":"swp", say=(k,more)=>{ checks.push({k,ids:g.ids,g,...more}); };
+    if(g.ids.some(i=>no[i])) return;
+    const had=g.ids.find(i=>claimed[i]);
+    if(had){                                                        /* a second email about a recorded one */
+      const k=claimed[had], t=M.txs[k], fresh=g.ids.filter(i=>!claimed[i]); if(!t||!fresh.length) return;
+      const x=fresh.map(i=>facts[i]).find(x=>x.amt!=null&&!near2(x.amt,+t.amt)&&!near2(x.amt,(+t.amt||0)+(+t.load||0)));
+      const ml=t.ml+","+fresh.join(",");
+      if(x&&+t.nav>0) say("fix",{fid:t.fid,tid:k,to:{amt:x.amt,nav:+t.nav,date:t.date,u:buy?r3(x.amt/1.00005/t.nav):r3((x.amt+(x.load||0))/t.nav),load:x.load||0,ml}});
+      else{ t.ml=ml; for(const i of fresh) claimed[i]=k; }
+      return;
+    }
+    const ml=g.ids.join(","), who=mfFactFunds(F,g,A.alias);
+    if(who.ids.length!==1) return say(who.ids.length?"which":"nofund");
+    const fid=who.ids[0], f=F[fid];
+    const all=Object.entries(M.txs).filter(([,t])=>t.fid===fid&&mfMoneyIn(t)===buy);
+    let date=g.date, nav=g.nav;
+    if(!f.code){                                                    /* no official price: it can confirm, never add */
+      const h=who.sure&&g.amt!=null&&all.find(([,t])=>!t.ml&&near2(+t.amt,g.amt)&&isoGap(t.date,g.date)<=7);
+      if(h) h[1].ml=ml; else say("nofeed",{fid});
+      return;
+    }
+    const p=price(f.code,g.date);
+    if(p===undefined||(p===null&&isoGap(g.date,T)<7)) return;       /* the price is on its way: next time */
+    const loose=g.soft||(g.sys&&!g.nav);                            /* its date may be the bank's, not the fund's */
+    const right=p&&(p.date===g.date||(loose&&isoGap(p.date,g.date)<=5))&&(!g.nav||okNav(g.nav,p.nav));
+    if(!who.sure&&!(right&&g.nav)) return say("maybe",{fid});
+    if(!right) return say("price",{fid});
+    date=p.date; nav=p.nav;
+    const P=Object.entries(buy?M.sips:M.swps).filter(([,s])=>s.fid===fid);
+    /* its plan. Without an amount, only a plan can say how much it was */
+    let plan=null, gone=null, odd=null;
+    for(const [id,s] of P) for(const ym of [date.slice(0,7),ymAdd(date.slice(0,7),-1)]){
+      const due=planDay(ym,s.day), gap=isoGap(due,date);
+      if(due>date||gap>10||held[id+":"+ym]||mfPlanPaid(M,id,s,kind,ym)) continue;
+      const c={id,s,ym,gap}, fits=g.amt==null||near2(+s.amt,g.amt);
+      if(no[id+":"+ym]){ if((fits||g.sys||(+s.amt>=g.amt*0.5&&+s.amt<=g.amt*2))&&(!gone||(fits&&!gone.fits)||gap<gone.gap)) gone={...c,fits}; }
+      else if(fits){ if(!plan||gap<plan.gap) plan=c; }
+      else if(!odd||gap<odd.gap) odd=c;
+    }
+    const hits=all.filter(([,t])=>!t.ml&&isoGap(t.date,date)<=(t.pid?10:7)&&
+      (g.amt!=null?near2(+t.amt,g.amt)||near2(+t.amt,g.amt+(g.load||0)):!!t.pid))
+      .sort((a,b)=>isoGap(a[1].date,date)-isoGap(b[1].date,date)||(b[1].au||0)-(a[1].au||0));
+    if(!last&&!hits.length&&!plan) return true;
+    const from=plan||gone, amt=g.amt!=null?g.amt:hits.length?+hits[0][1].amt:from?+from.s.amt:null;
+    if(amt==null) return say("noamt",{fid});
+    if(!buy&&!ready(fid)){ if(from||odd) held[(from||odd).id+":"+(from||odd).ym]=1; return; }
+    let load=g.load||0, u=g.u;
+    if(u&&!buy&&!load&&u*nav-amt>Math.max(3,amt*2e-4)&&u*nav-amt<amt*0.05) load=Math.round((u*nav-amt)*100)/100;
+    if(u&&Math.abs(u*nav-(amt+(buy?0:load)))>Math.max(3,amt*3e-4)) return say("price",{fid});
+    if(!u) u=buy?r3(amt/1.00005/nav):r3((amt+load)/nav);            /* 0.005% stamp duty on every purchase */
+    const to={amt,nav,date,u,ml,load};
+    if(hits.length){
+      const [k,t]=hits[0], sameDay=t.date===date, sameNav=!(+t.nav>0)||okNav(t.nav,nav);
+      if(t.au){ if(!mfAmend(M,k,to)) say("over",{fid,to}); }
+      else if(!mfMovedUnits(t)) say("units",{fid,tid:k,to});         /* a diary line: are its units in the fund? */
+      else if(sameDay&&sameNav&&!(load&&!t.load)) t.ml=ml;          /* his own entry, and it agrees */
+      else say("fix",{fid,tid:k,to});
+      return;
+    }
+    const make=c=>{ const kd=c||g.sys?kind:buy?"in":"out";
+      return {fid,kind:kd,amt:Math.round(amt),nav,date,...(c?{pid:c.id,im:c.ym}:{}),...(kd==="in"?{mv:1}:{}),...(load?{load}:{}),ml,au:1,at:T}; };
+    if(!plan&&gone) return say("gone",{fid,to,tx:make(gone)});      /* he took this one out himself */
+    if(!plan){
+      /* another amount than the plan's, at the plan's time: a changed SIP, or separate money? */
+      const like=x=>g.sys||(x>=amt*0.5&&x<=amt*2);
+      const e=all.filter(([,t])=>t.pid&&!t.ml&&isoGap(t.date,date)<=10&&like(+t.amt)).sort((a,b)=>isoGap(a[1].date,date)-isoGap(b[1].date,date))[0];
+      if(e) return say("step",{fid,tid:e[0],to,was:+e[1].amt,tx:{...make(null),kind:buy?"in":"out",...(buy?{mv:1}:{})}});
+      if(odd&&like(+odd.s.amt)){ held[odd.id+":"+odd.ym]=1;
+        return say("step",{fid,to,was:+odd.s.amt,px:make(odd),tx:{...make(null),kind:buy?"in":"out",...(buy?{mv:1}:{})}}); }
+      /* something much like it is there already: ask, rather than count the money twice */
+      const twin=all.find(([,t])=>(near2(+t.amt,amt)&&isoGap(t.date,date)<=(t.ml?0:31))||
+        (!t.ml&&isoGap(t.date,date)<=3&&Math.abs(t.amt-amt)<=amt*0.02));
+      if(twin) return say("near",{fid,tid:twin[0],to,tx:make(null)});
+    }
+    if(!put(make(plan),u)) say("over",{fid,to});
+  };
+  G.filter(g=>settle(g,false)).forEach(g=>settle(g,true));
+
+  /* ---- the plans ---- */
+  for(const kind of ["sip","swp"]) for(const [id,s] of Object.entries(kind==="sip"?M.sips:M.swps)){
+    const f=F[s.fid]; if(!f||!f.code||!(+s.amt>0)||s.pause===1||s.pause===true) continue;
+    const start=s.from&&s.from>A.on?s.from:A.on;
+    for(let ym=start.slice(0,7);ym<=T.slice(0,7);ym=ymAdd(ym,1)){
+      const due=planDay(ym,s.day);
+      if(due<start||due>T||(s.end&&due>s.end)||(s.pause&&ym<String(s.pause))) continue;
+      if(no[id+":"+ym]||held[id+":"+ym]||mfPlanPaid(M,id,s,kind,ym)) continue;
+      const day=nextWeekday(due); if(day>T) continue;
+      const p=price(f.code,day); if(!p) continue;
+      if(isoGap(p.date,due)>10) continue;                           /* no price anywhere near it: not a guess to make */
+      if(kind==="swp"&&!ready(s.fid)) continue;
+      const amt=+s.amt, u=kind==="sip"?r3(amt/1.00005/p.nav):r3(amt/p.nav);
+      if(!put({fid:s.fid,kind,amt:Math.round(amt),nav:p.nav,date:p.date,pid:id,im:ym,au:1,at:T},u,"a_"+id+"_"+ym))
+        checks.push({k:"over",ids:[id+":"+ym],fid:s.fid,to:{amt,nav:p.nav,date:p.date,u}});
+    }
+  }
+
+  /* ---- what deserves a look ---- */
+  const fresh=mail&&mail.at&&Date.now()-Date.parse(mail.at)<3*864e5;
+  if(fresh) for(const [k,t] of Object.entries(M.txs)){
+    if(!t.au||t.ml||isoGap(t.date,T)<8) continue;
+    /* only for a fund whose emails do arrive: some fund houses never send one */
+    if(Object.values(mail.facts).some(x=>x.date<t.date&&(x.d==="b")===mfMoneyIn(t)&&mfFactFunds(F,x,A.alias).ids.includes(t.fid)))
+      checks.push({k:"noemail",ids:[],fid:t.fid,tid:k});
+  }
+  for(const [id,x] of Object.entries((mail&&mail.look)||{})) if(x.at>=A.on&&!no[id]) checks.push({k:"look",ids:[id],x});
+  if(mail&&mail.at&&!fresh) checks.push({k:"stale",ids:[],x:{at:mail.at}});
+  return {posted,checks};
+}
+let mfMail=null, mfMailAt=0, mfAutoBusy=false, mfChecks=[]; const mfAsked={};
+/* first official price on or after `day`, from what is on the device; see mfAutoWork */
+function mfPriceFrom(code,day,need){
+  let hit=null;
+  if(mfNavCovers(code,day)) for(const r of mfNavHist[code]){ const d=navIso(r.date); if(d<day) break; const n=parseFloat(r.nav); if(n>0) hit={nav:n,date:d}; }
+  if(hit) return hit;
+  const f=Object.values(mfunds()).find(x=>+x.code===+code&&/^\d\d-\d\d-\d{4}$/.test(x.navDate||""));
+  if(f&&+f.nav>0&&navIso(f.navDate)===day) return {nav:+f.nav,date:day};
+  if(Date.now()-(mfAsked[code+day]||0)<2*3600e3) return null;       /* asked lately and it was not out */
+  need[code]=need[code]&&need[code]<day?need[code]:day; return undefined;
+}
+/* one try on a copy of the books; `need` collects the prices still to download */
+function mfAutoTry(need,failed){
+  const M=JSON.parse(JSON.stringify(meta.mf)), was=JSON.stringify(M);
+  for(const k of ["funds","sips","swps","txs"]) if(!M[k]) M[k]={};
+  if(!M.auto) M.auto={on:mfAutoFrom(),no:{}};
+  if(!M.auto.no) M.auto.no={};
+  const res=mfAutoWork(M,mfMail,today(),(c,d)=>mfPriceFrom(c,d,failed[c]?{}:need),
+    id=>{ const f=M.funds[id], z=mfLotsLeft(M,id); if(!z||!z.wait) return true;
+      if(!failed[f.code]) need[f.code]=need[f.code]&&need[f.code]<z.wait?need[f.code]:z.wait; return false; });
+  return {M,was,res};
+}
+async function mfAutoRun(){
+  const idle=()=>AUTH&&!isGuest()&&live&&!document.hidden&&!sheetOpen;
+  if(mfAutoBusy||mfCheckBusy||!idle()||!Object.keys(mfunds()).length) return;
+  mfAutoBusy=true;
+  try{
+    if(Date.now()-mfMailAt>30*60e3){
+      mfMailAt=Date.now(); const who=AUTH.u;
+      const c=new AbortController(), tm=setTimeout(()=>c.abort(),20e3);
+      try{ const j=await (await fetch(api("action=mail"),{signal:c.signal})).json(); if(AUTH&&AUTH.u===who&&j&&j.mail&&j.mail.facts) mfMail=j.mail; }catch(e){}
+      finally{ clearTimeout(tm); }
+    }
+    const failed={};
+    for(let i=0;i<5;i++){
+      for(let n=0;n<20&&pendingSave;n++) await new Promise(r=>setTimeout(r,500));
+      if(pendingSave||!idle()) return;                              /* he is busy: the next run does it */
+      /* the newest saved copy first: another phone may have recorded these already */
+      if(Date.now()-lastLoadAt>15e3&&!await loadRemote()) return;
+      if(pendingSave||!idle()) return;
+      /* From the copy below to the write there is no `await`: nothing he does can fall in between. */
+      const need={}, {M,was,res}=mfAutoTry(need,failed);
+      const codes=Object.keys(need);
+      if(codes.length&&i<4){                                        /* prices first, then all over again from a fresh copy */
+        for(const c of codes) mfAsked[c+need[c]]=Date.now();
+        await Promise.all(codes.map(c=>mfNavFetch(c,need[c])));
+        for(const c of codes) if(mfNavFail[c]){ failed[c]=1; delete mfAsked[c+need[c]]; }
+        continue;
+      }
+      mfChecks=res.checks;
+      if(JSON.stringify(M)!==was){
+        /* into the live objects, not over them: a price refresh may be holding on to them */
+        for(const [id,f] of Object.entries(M.funds)) if(meta.mf.funds[id]){ meta.mf.funds[id].units=f.units; meta.mf.funds[id].inv=f.inv; }
+        meta.mf.txs=M.txs; meta.mf.auto=M.auto; saveRemote();
+      }
+      safeRender(); return;
+    }
+  }catch(e){}
+  finally{ mfAutoBusy=false; }
+}
+/* top of the Portfolio tab: what needs him, then what Folio has just recorded */
+function mfAutoHTML(){
+  if(isGuest()) return "";
+  mfChecks=mfChecks.filter(c=>!c.tid||mfTxs()[c.tid]);              /* the entry it was about is gone */
+  const F=mfunds(), TX=mfTxs(), nm=id=>'<b>'+esc((F[id]||{name:"a fund"}).name)+'</b>';
+  const act=(i,l)=>'<div class="acts">'+l.map(([a,t,c])=>'<button data-mfck="'+i+':'+a+'"'+(c?' class="'+c+'"':'')+'>'+t+'</button>').join("")+'</div>';
+  const what=c=>{ const g=c.g||{}; return (g.d==="s"?'a withdrawal':'a purchase')+(g.amt!=null?' of '+rupee(g.amt):''); };
+  const card=(c,i)=>{
+    const t=TX[c.tid]||{}, to=c.to||{};
+    if(c.k==="fix") return [nm(c.fid)+': Folio has '+rupee(+t.amt||0)+' on '+esc(mfNice(t.date))+(+t.nav>0?' at '+price(+t.nav):'')+
+      '. The fund house says '+rupee(to.amt)+' on '+esc(mfNice(to.date))+' at '+price(to.nav)+'.',act(i,[["fix","Use theirs","buy"],["hide","Keep mine"]])];
+    if(c.k==="units") return ['You noted '+rupee(+t.amt||0)+(mfMoneyIn(t)?' into ':' out of ')+nm(c.fid)+' on '+esc(mfNice(t.date))+', and the fund house confirms '+qfmt(to.u,3)+
+      ' units on '+esc(mfNice(to.date))+'. A noted entry does not change the fund\u2019s units.',act(i,[["units",mfMoneyIn(t)?"Add the units":"Take them out","buy"],["okml","Already done"]])];
+    if(c.k==="step"){ const w=mfMoneyIn(c.tx)?"SIP":"SWP"; return ['The fund house reports '+rupee(to.amt)+(w==="SIP"?' into ':' out of ')+nm(c.fid)+' on '+esc(mfNice(to.date))+
+      '. Your '+w+' there is '+rupee(c.was)+'. Is this the '+w+'?',act(i,[["step","Yes, the "+w,"buy"],["add","No, separate"]])]; }
+    if(c.k==="gone") return ['You removed '+rupee(to.amt)+(mfMoneyIn(c.tx)?' into ':' out of ')+nm(c.fid)+', but the fund house confirms it on '+esc(mfNice(to.date))+'.',act(i,[["add","Put it back","buy"],["hide","Leave it out"]])];
+    if(c.k==="maybe") return ['An email reports '+what(c)+' in <b>'+esc(c.g.s)+'</b> on '+esc(mfNice(c.g.date))+'. Is that your '+nm(c.fid)+'?',act(i,[["alias","Yes, same fund","buy"],["hide","No"]])];
+    if(c.k==="nofeed") return ['An email reports '+what(c)+' in '+nm(c.fid)+' on '+esc(mfNice(c.g.date))+'. Folio has no daily price for this fund, so record it by hand if it is missing.',act(i,[["hide","Done"]])];
+    if(c.k==="near") return ['The fund house emailed about '+what(c)+' in '+nm(c.fid)+' on '+esc(mfNice(to.date))+'. Folio already has '+
+      rupee(+t.amt||0)+' on '+esc(mfNice(t.date))+'. Is it the same one?',act(i,[["hide","Same one","buy"],["add","Add it too"]])];
+    if(c.k==="nofund"||c.k==="which") return ['An email reports '+what(c)+' in <b>'+esc(c.g.s)+'</b> on '+esc(mfNice(c.g.date))+
+      (c.k==="which"?'. Folio has more than one fund with that name, so nothing was recorded.':', which is not in Folio. Add the fund if it is yours.'),act(i,[["hide","Hide"]])];
+    if(c.k==="price") return ['An email reports '+what(c)+' in '+nm(c.fid)+' on '+esc(mfNice(c.g.date))+', but its date or price does not agree with the official one. Nothing was recorded.',act(i,[["hide","Hide"]])];
+    if(c.k==="noamt") return ['An email reports '+what(c)+' in '+nm(c.fid)+' on '+esc(mfNice(c.g.date))+' without the amount. Record it by hand if it is missing.',act(i,[["hide","Hide"]])];
+    if(c.k==="over") return [rupee(to.amt)+' on '+esc(mfNice(to.date))+' in '+nm(c.fid)+' does not fit the units Folio has for this fund. Nothing was recorded; check its units under Edit fund.',act(i,[["hide","Hide"]])];
+    if(c.k==="noemail") return [nm(c.fid)+': no email from the fund house yet for '+rupee(+t.amt||0)+' on '+esc(mfNice(t.date))+'. Did it go through?',act(i,[["okay","It did","buy"],["open","Remove it"]])];
+    if(c.k==="look"&&c.x.bad) return ['<b>'+esc(c.x.from)+'</b> emailed on '+esc(mfNice(c.x.at))+' that something did not go through: \u201c'+esc(c.x.subj)+'\u201d. If Folio recorded that instalment, remove it.',act(i,[["hide","Done"]])];
+    if(c.k==="look") return ['<b>'+esc(c.x.from)+'</b> emailed on '+esc(mfNice(c.x.at))+' about a transaction, without details Folio can read: \u201c'+esc(c.x.subj)+'\u201d. Record it by hand if it is missing.',act(i,[["hide","Done"]])];
+    return ['Your fund emails were last read on '+esc(mfNice(String(c.x.at).slice(0,10)))+'. Folio keeps recording from your plans; one-off entries need recording by hand until this is fixed.',''];
+  };
+  const T=today(), rec=Object.entries(TX).filter(([,t])=>t.au&&t.at&&isoGap(t.at,T)<=7).sort((a,b)=>a[1].date<b[1].date?1:-1);
+  return (mfChecks.length?'<div class="secthead">To check \u00b7 '+mfChecks.length+'</div><div class="elist mfck">'+
+      mfChecks.map((c,i)=>{ const [h,a]=card(c,i); return '<div><p class="hint" style="margin:0;padding:13px 16px">'+h+'</p>'+a+'</div>'; }).join("")+'</div>':"")+
+    (rec.length?'<div class="secthead">Recorded by Folio this week</div><div class="elist" style="padding:2px 16px">'+
+      rec.map(([k,t])=>'<button class="frb" data-mftxe="'+k+'">'+mfTxRow(t,true)+'</button>').join("")+'</div>':"");
+}
+async function mfCheckDo(i,act,b){
+  if(guestGuard()||maskGuard()) return;
+  let c=mfChecks[i]; if(!c||mfCheckBusy) return;
+  if(act==="open"){ mfTxSheet(c.tid); return; }
+  mfCheckBusy=true; if(b) b.textContent="Working\u2026";
+  try{
+    /* The card may be hours old. Load what is newest, work everything out again, and act only if
+       the very same question still stands - with today's figures, not the card's. */
+    if(Date.now()-lastLoadAt>15e3&&!pendingSave) await loadRemote();
+    if(c.fid) await mfLotsWarm(c.fid);
+    if(!AUTH||sheetOpen) return safeRender();                       /* a form is open on this data now */
+    const same=x=>x.k===c.k&&x.ids.join()===c.ids.join()&&(x.tid||"")===(c.tid||"");
+    let need={}, now=mfAutoTry(need,{}).res.checks.find(same); const codes=Object.keys(need);
+    if(!now&&codes.length){                                         /* a price it rests on is not here yet */
+      await Promise.all(codes.map(x=>mfNavFetch(x,need[x])));
+      if(!AUTH||sheetOpen) return safeRender();
+      now=mfAutoTry({},{}).res.checks.find(same);
+      if(!now&&codes.some(x=>mfNavFail[x])) return safeRender();    /* no connection: the question stays */
+    }
+    if(!now){ mfChecks=mfChecks.filter(x=>x!==c); render(); return; }
+    mfCheckApply(now,act,same);
+  }finally{ mfCheckBusy=false; }
+  if(act!=="hide") mfAutoRun();                                     /* what waited for this answer */
+}
+let mfCheckBusy=false;
+function mfCheckApply(c,act,same){
+  let ok=true;
+  mfWrite(M=>{
+    if(!M.auto) M.auto={on:mfAutoFrom(),no:{}};
+    if(!M.auto.no) M.auto.no={};
+    const put=t=>!!M.funds[c.fid]&&(mfMoneyIn(t)?mfPutIn(M,uid(),t,c.to.u):mfTakeOut(M,uid(),t,c.to.u));
+    if(act==="fix") ok=mfAmend(M,c.tid,c.to);
+    else if(act==="step") ok=c.tid?mfAmend(M,c.tid,c.to):put(c.px);
+    else if(act==="add") ok=put(c.tx);
+    else if(act==="alias") (M.auto.alias=M.auto.alias||{})[mfAliasKey(c.g)]=c.fid;
+    else if(act==="units"){ const t=M.txs[c.tid]; ok=!mfMovedUnits(t);
+      if(ok){ const n={...t,amt:Math.round(c.to.amt),nav:c.to.nav,date:c.to.date,ml:c.to.ml,...(t.kind==="in"?{mv:1}:{}),...(c.to.load?{load:c.to.load}:{})};
+        ok=mfMoneyIn(t)?mfPutIn(M,c.tid,n,c.to.u):mfTakeOut(M,c.tid,n,c.to.u); } }
+    else if(act==="okml") M.txs[c.tid].ml=c.to.ml;
+    else if(act==="okay") M.txs[c.tid].ml="owner";
+    else for(const k of c.ids) M.auto.no[k]=1;
+  });
+  if(!ok){ openSheet("Couldn\u2019t apply that",'<p class="hint">The fund does not hold enough units for this change. Check its units under Edit fund.</p>'); return; }
+  mfChecks=mfChecks.filter(x=>!same(x)); render();
+}
 /* add or edit one fund - the scheme search fills code, name and NAV */
 let mfTimer=null, mfSeq=0;
 function mfSheet(id){
@@ -3176,6 +3683,7 @@ function mfSheet(id){
   if(id&&maskGuard()) return;
   const f=id?mfunds()[id]:null;
   let pick=f?{code:f.code,name:f.name,nav:f.nav}:null;
+  const u0=f?f.units:null, i0=f?f.inv:null;
   openSheet(f?"Edit fund":"Add mutual fund",
     '<div class="f"><label>Fund</label><input id="mName" placeholder="Start typing a fund name" autocomplete="off" value="'+esc(f?f.name:"")+'"></div>'+
     '<div id="mPick"></div><div id="mSug"></div>'+
@@ -3236,7 +3744,9 @@ function mfSheet(id){
        redeemed. Blank still fails, because parseFloat("") is NaN and NaN>=0 is false. */
     if(!name||!(u>=0)||!(inv>=0)) return showErr("#mErr","Fund, units and amount invested are required — put 0 in units if the SIP hasn’t bought any yet.");
     mfWrite(M=>{const k=id||uid(); const old=M.funds[k]||{};
-      M.funds[k]={...old,name,units:u,inv,who:who||undefined,priv:priv?1:undefined,lump:lump?1:undefined,
+      M.funds[k]={...old,name,
+        /* a box he did not touch keeps today's figure: a fresh copy may have landed while this was open */
+        units:id&&u===+u0?old.units:u,inv:id&&inv===+i0?old.inv:inv,who:who||undefined,priv:priv?1:undefined,lump:lump?1:undefined,
         ...(pick?{code:pick.code,...(pick.nav?{nav:pick.nav,navDate:pick.navDate||old.navDate}:{})}:{})};});
     mfSyncAt=0; closeSheet(); setTab("mf"); mfSyncNav();
   });
@@ -3386,8 +3896,10 @@ function bind(){
     b.addEventListener("click",e=>{e.stopPropagation();
       if(guestGuard()||maskGuard()) return;
       const[k,id]=b.dataset.mfres.split(":");
-      mfWrite(M=>{const p=M[k==="sip"?"sips":"swps"][id]; if(p) delete p.pause;});
+      mfWrite(M=>{const p=M[k==="sip"?"sips":"swps"][id]; if(p){ delete p.pause; const t=today(); if(!(p.from>t)) p.from=t; }});
       render();}));
+  document.querySelectorAll("[data-mfck]").forEach(b=>
+    b.addEventListener("click",()=>{ const [i,act]=b.dataset.mfck.split(":"); mfCheckDo(+i,act,b); }));
   document.querySelectorAll("[data-mftx]").forEach(b=>{
     b.addEventListener("click",()=>mfTxSheet(b.dataset.mftx));
     b.addEventListener("keydown",e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); mfTxSheet(b.dataset.mftx); } });});
@@ -3508,9 +4020,10 @@ function delStock(id,btn){
 }
 
 /* ---------- sheets ---------- */
-function openSheet(title,html){ sheetOpen=true; $("#sheetTitle").textContent=title; $("#sheetBody").innerHTML=html;
+function openSheet(title,html){ sheetOpen=true; sheetNo++;   /* closing only hides a sheet: after an await, compare sheetNo */
+  $("#sheetTitle").textContent=title; $("#sheetBody").innerHTML=html;
   $("#scrim").classList.add("on"); $("#sheet").classList.add("on"); }
-function closeSheet(){ sheetOpen=false; $("#scrim").classList.remove("on"); $("#sheet").classList.remove("on"); render(); }
+function closeSheet(){ sheetOpen=false; sheetNo++; $("#scrim").classList.remove("on"); $("#sheet").classList.remove("on"); render(); }
 $("#scrim").addEventListener("click",closeSheet);
 $("#sheetClose").addEventListener("click",closeSheet);
 function showErr(sel,msg){ const el=$(sel); el.textContent=msg; el.style.display="block"; }
@@ -4037,7 +4550,7 @@ function histSheet(id){
 /* settings */
 function signOut(){
   try{localStorage.removeItem("nivesh_auth");}catch(e){}
-  AUTH=null; stocks={}; txns={}; meta={}; ready=false;
+  AUTH=null; stocks={}; txns={}; meta={}; ready=false; mfMail=null; mfMailAt=0; mfChecks=[];
   sheetOpen=false; $("#scrim").classList.remove("on"); $("#sheet").classList.remove("on");
   mountSetup("in");
 }
@@ -4330,7 +4843,7 @@ function mountSetup(mode){
   /* both relay calls go out at once - the second used to wait on the first,
      which doubled the cold-start wait before correct prices appeared */
   const dataP=loadRemote(), quoteP=pollQuotes();
-  dataP.then(()=>mfSyncNav());
+  dataP.then(()=>mfSyncNav()).then(mfAutoRun);
   await dataP;
   if(lastQuotes) applyQuotes(lastQuotes);   /* fresh server data must not clobber newer prices */
   render();

@@ -27,6 +27,8 @@ jobs:
       - run: pip install pillow
       - run: python tools/check_release.py
       - run: node tools/excel_smoke.js
+      - run: node tools/auto_test.js
+      - run: node tools/mail_test.js
 
   package:
     needs: check

@@ -348,7 +348,7 @@ meta.mf = {
   funds: { id: {name, code, units, inv, nav, navDate, prevNav?, who?, priv?, lump?} },  // lump (v103): listed in the Lumpsum tab, display only
   sips:  { id: {fid, amt, day, pause?} },   // pause: "YYYY-MM" restarts in that month, or 1 = open
   swps:  { id: {fid, amt, day, to?, pause?} },  // `to` = fund the payout buys into
-  txs:   { id: {fid, kind:'sip'|'swp'|'in'|'out', amt, date, nav?, pid?, rc?} }
+  txs:   { id: {fid, kind:'sip'|'swp'|'in'|'out', amt, date, nav?, pid?, rc?, u?, bu?} }
 }
 ```
 
@@ -513,7 +513,8 @@ preserved across edits — see the booked-P&L section for `rc`.
   stored nav shows no NAV line at all rather than a permanent dash. Lumpsum-tab rows
   (`showFund=true`) are untouched. NAV display goes through `price()`, so the privacy shutter
   masks it like every other figure.
-- **A recorded instalment/payout can be corrected or removed (v86).** Fund-ledger rows are now
+- **A recorded instalment/payout can be corrected or removed (v86; withdrawals too since v105,
+  see "Withdrawal NAV is editable" below, which supersedes what this says about `out` and `rc`).** Fund-ledger rows are now
   buttons (`data-mftxe`): `in`/`out` rows open the plain diary editor (`mfTxSheet`, unchanged -
   it still never moves units), `sip`/`swp` rows open `mfTxUnitSheet`, which DOES move units.
   - The maths is the pure `mfTxRemath(kind,U,I,oldAmt,navOld,edit)`: rewind the old entry from
@@ -545,6 +546,35 @@ preserved across edits — see the booked-P&L section for `rc`.
   Portfolio's "Closed · fully redeemed" group. The fund sheet's Delete is only for an entry
   added by mistake and purges that fund's txs/sips/swps with it. The Lumpsum diary never
   moves units.
+- **Withdrawal NAV is editable, before and after saving (v105, owner reported 2026-12-28):** "app
+  records NAV by itself and doesnt even give an option to edit it".
+  - `mfRedeemSheet` used the last synced NAV whatever date was picked. It now has a NAV box,
+    filled by `mfNavAuto` from the date like the SIP and SWP sheets, and always overridable:
+    typing cancels a lookup still on its way (it used to land on top of the typed price).
+  - A withdrawal made through Redeem opens in `mfTxUnitSheet` from the fund's list and from the
+    Lumpsum tab, so correcting its NAV, amount or date, or removing it, moves units and cost too.
+    `mfMovedUnits(t)` decides: `sip`, `swp`, or an `out` carrying `rc`. **An `out` without `rc`
+    is a diary line, imported history or a redemption from before v87, and must never move
+    units** - it keeps `mfTxSheet`.
+  - Redeem and SWP entries also store `u`, the units really sold (amounts are whole rupees, so
+    `amt/nav` is a hair off). `bu:1` marks a redemption entered in units or as "everything": there
+    the units are the fact, so correcting the NAV changes the AMOUNT and keeps the units. An
+    unmarked (pre-v105) entry is never guessed to be one: its amount stays as typed.
+  - Known leftover: `mfFifo` / `mfLumpFate` still price a sale as `amt/nav`, not `u`, so a small
+    "everything" sale can very occasionally drop out of booked P&L through whole-rupee rounding
+    (same as before v105). Reading `u` there needs its own retest against the registrar.
+  - Recording more than the fund holds is refused (`mfOver`, a rupee of slack). It used to be
+    capped silently, leaving an entry that did not match the units that left.
+  - Sheets reuse the same ids, so an async lookup must hold its sheet's own elements and check
+    `isConnected`; otherwise one fund's price can land in another fund's sheet.
+  - `mfTxRemath` takes the entry's own `rc` and `u` as optional last arguments, so a rewind restores
+    exactly the cost that left (it matters when the entry closed the fund). Without `rc` the
+    maths is unchanged.
+  - `mfNavOn` downloads again (at most once a day) when the copy was fetched within 4 days of the
+    day asked for and holds only an earlier price; before, a same-day lookup froze the day
+    before's price as the answer. It also prefers the daily sync's price when that is newer, and
+    returns null when the download failed instead of passing off an old price as the day's. The correction sheet names the official price when the saved
+    one differs and offers "Use it"; it never changes an entry by itself.
 
 ### Booked P&L for the current FY (Home hero, v87-v90)
 

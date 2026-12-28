@@ -474,7 +474,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v104";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v105";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false;
 
 /* ---------- utils ---------- */
@@ -2282,6 +2282,7 @@ function mfNavFetch(code){
       const h=(j&&Array.isArray(j.data))?j.data:[];
       if(!h.length) throw 0;
       mfNavHist[code]=h; mfNavAt[code]=today(); delete mfNavFail[code];
+      for(const k in mfNavMemo) if(k.startsWith(code+":")) delete mfNavMemo[k];
       mfNavKeep();
     }catch(e){ mfNavFail[code]=Date.now(); }
     finally{ delete mfNavLoading[code]; }
@@ -2305,12 +2306,31 @@ function mfNavKeep(){
   }catch(e){}
 }
 async function mfNavOn(code,day){
-  try{
-    if(!mfNavCovers(code,day)) await mfNavFetch(code);
+  const iso=x=>x.slice(6,10)+"-"+x.slice(3,5)+"-"+x.slice(0,2);
+  const find=()=>{
     for(const r of mfNavHist[code]||[]){
-      const d=r.date.slice(6,10)+"-"+r.date.slice(3,5)+"-"+r.date.slice(0,2);
+      const d=iso(r.date);
       if(d<=day){ const n=parseFloat(r.nav); return n>0?{nav:n,date:d}:null; }
     }
+    return null;
+  };
+  try{
+    /* the daily sync (/latest) can be a day ahead of the kept history */
+    const f=Object.values(mfunds()).find(x=>+x.code===+code&&+x.nav>0&&/^\d\d-\d\d-\d{4}$/.test(x.navDate||""));
+    const syn=f&&iso(f.navDate)<=day?{nav:+f.nav,date:iso(f.navDate)}:null;
+    if(syn&&syn.date===day) return syn;
+    if(!mfNavCovers(code,day)) await mfNavFetch(code);
+    /* still not covered = the download failed. What is on the device may be months old, and an
+       old price must never pass for this day's */
+    if(!mfNavCovers(code,day)) return null;
+    let r=find();
+    /* A day's price comes out that evening or a day or two later. A copy downloaded too close
+       to the day may only hold the price before it, so look again (at most once a day). */
+    if(r&&r.date<day&&mfNavAt[code]<today()&&
+       Date.parse(mfNavAt[code]+"T00:00:00Z")-Date.parse(day+"T00:00:00Z")<4*864e5){
+      await mfNavFetch(code); r=find();
+    }
+    return syn&&(!r||syn.date>r.date)?syn:r;
   }catch(e){}
   return null;
 }
@@ -2327,7 +2347,7 @@ function mfNavCached(code,day){
     const d=r.date.slice(6,10)+"-"+r.date.slice(3,5)+"-"+r.date.slice(0,2);
     if(d<=day){ const n=parseFloat(r.nav); v=n>0?n:null; break; }
   }
-  return mfNavMemo[k]=v;   /* history is fetched once per session, so a day's answer is final */
+  return mfNavMemo[k]=v;   /* mfNavFetch clears a fund's answers when it downloads afresh */
 }
 /* The FIFO ledger of a fund's units, built from its own recorded history, and the booked
    gain of every redemption priced off it: each unit at what IT cost when bought, oldest
@@ -2510,22 +2530,27 @@ async function mfFillTxNavs(){
     el.textContent=r?"NAV "+price(r.nav):"NAV —";
   }
 }
+/* More than the fund holds? A rupee of slack, because amounts are kept in whole rupees. */
+const mfOver=(units,held,nav)=>units>held*1.0001&&(units-held)*nav>1;
 /* Wires a record sheet's date box to its NAV box: the date drives the price. Picking a date
    refetches and overwrites the NAV; a hand-typed NAV stays put until the date changes again
    (programmatic fills do not fire 'input', so only real typing sets the dirty flag). A fund
    with no scheme code keeps the old behaviour - last synced NAV, hand-editable. */
 function mfNavAuto(code,dSel,nSel,hSel,after,noInit){
   if(!code) return;
-  const dEl=$(dSel), nEl=$(nSel), note=t=>{const h=$(hSel); if(h) h.textContent=t;};
+  /* the sheet's own boxes, held from the start: every sheet reuses the same ids, so looking them
+     up when the reply lands could write one fund's price into another fund's open sheet */
+  const dEl=$(dSel), nEl=$(nSel), hEl=$(hSel), note=t=>{ if(hEl) hEl.textContent=t; };
   let seq=0, dirty=false;
-  nEl.addEventListener("input",()=>dirty=true);
+  /* typing also cancels a lookup still on its way - it must not land on top of a typed price */
+  nEl.addEventListener("input",()=>{ dirty=true; seq++; note(""); });
   const nice=x=>new Date(x+"T00:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short"});
   const look=async force=>{
     if(dirty&&!force) return;
     const mine=++seq, d=dEl.value; if(!d) return;
     note("Looking up that day\u2019s price\u2026");
     const r=await mfNavOn(code,d);
-    if(mine!==seq) return;
+    if(mine!==seq||!nEl.isConnected) return;
     if(r){ dirty=false; nEl.value=r.nav;
       note("Price on "+nice(r.date)+(r.date===d?"":" \u2014 the last traded day before the date you picked"));
       if(after) after(); }
@@ -2610,13 +2635,14 @@ function mfRecordSwpSheet(id){
   const calc=()=>{
     const a=parseFloat($("#rsA").value), n=parseFloat($("#rsN").value);
     if(!(a>0)||!(n>0)) return null;
-    let units=a/n; if(units>uHave*1.0001) units=uHave;
+    let units=a/n; const over=mfOver(units,uHave,n); if(units>uHave) units=uHave;
     const cost=invHave*(units/uHave);
-    return {units,amt:a,cost,gain:a-cost,uLeft:Math.max(0,uHave-units),iLeft:Math.max(0,invHave-cost)};
+    return {units,over,amt:a,cost,gain:a-cost,uLeft:Math.max(0,uHave-units),iLeft:Math.max(0,invHave-cost)};
   };
   const prev=()=>{
     const c=calc(), el=$("#rsPrev"); if(!el) return;
     if(!c){ el.innerHTML="Enter the amount and the NAV to see the units this sells."; return; }
+    if(c.over){ el.innerHTML="That is more than this fund holds at that NAV \u2014 check the amount and the NAV."; return; }
     const full=c.uLeft<0.001;
     el.innerHTML="Sells <b>"+qfmt(c.units,3)+"</b> units \u00b7 cost released "+rupee(c.cost)+
       " \u00b7 gain <span class=\""+cls(c.gain)+"\">"+smoney(c.gain)+"</span><br>"+
@@ -2630,6 +2656,7 @@ function mfRecordSwpSheet(id){
     const c=calc(), d=$("#rsD").value;
     if(!c) return showErr("#rsErr","Enter the amount paid out and the NAV it sold at.");
     if(!d) return showErr("#rsErr","Pick the date the payout went out.");
+    if(c.over) return showErr("#rsErr","That is more than this fund holds. Check the amount and the NAV, or the fund\u2019s units under Edit fund.");
     const full=c.uLeft<0.001;
     mfWrite(M=>{
       const g=M.funds[s.fid]; if(!g) return;
@@ -2637,7 +2664,7 @@ function mfRecordSwpSheet(id){
       g.units=full?0:+c.uLeft.toFixed(4);
       g.inv=iLeft;
       M.txs[uid()]={fid:s.fid,kind:"swp",amt:Math.round(c.amt),nav:parseFloat($("#rsN").value),date:d,pid:id,
-        rc:Math.max(0,i0-iLeft)};
+        rc:Math.max(0,i0-iLeft),u:+c.units.toFixed(4)};
     });
     closeSheet(); setTab("mf");
   });
@@ -2865,12 +2892,16 @@ function mfPlanSheet(kind,id){
    moved at a different price in between, because a redemption never changes the average. On a
    fund already at zero the old NAV stands in (a zero-gain assumption; the sheet says so).
    Returns null when the fund cannot absorb the change (units would go below zero). */
-function mfTxRemath(kind,U,I,oldAmt,navOld,edit){
+/* `rcOld` (v105) is the cost the entry really released when it was recorded. With it the rewind
+   gives back exactly that, not today's average - which matters most when the entry had closed
+   the fund, where there is no average left to use. Without it the maths is what it always was. */
+function mfTxRemath(kind,U,I,oldAmt,navOld,edit,rcOld,uOld){
   if(!(navOld>0)||!(oldAmt>0)) return null;
-  const u0=oldAmt/navOld;
+  const u0=kind!=="sip"&&+uOld>0?+uOld:oldAmt/navOld;   /* `uOld`: the units it really sold, when saved */
   let u,i;
   if(kind==="sip"){ u=U-u0; i=I-oldAmt; }
-  else{ const avg=U>0.001?I/U:navOld; u=U+u0; i=I+u0*avg; }
+  const perU=kind!=="sip"&&rcOld!=null&&isFinite(+rcOld)&&+rcOld>=0?+rcOld/u0:null;
+  if(kind!=="sip"){ const avg=perU!=null?perU:U>0.001?I/U:navOld; u=U+u0; i=I+u0*avg; }
   if(u<-0.001) return null;
   u=Math.max(0,u); i=Math.max(0,i);
   if(u<0.001){ u=0; i=0; }
@@ -2878,33 +2909,45 @@ function mfTxRemath(kind,U,I,oldAmt,navOld,edit){
      releases, measured as the drop in the cost basis it causes, so a corrected payout stores
      a fresh `rc` instead of keeping the one the original entry wrote. Existing callers read
      only .u and .i and are untouched. */
-  let rc=null;
+  let rc=null, sold=null;
   if(edit){
     const a2=+edit.amt, n2=+edit.nav;
     if(!(a2>0)||!(n2>0)) return null;
     if(kind==="sip"){ u+=a2/n2; i+=a2; }
-    else{ let un=a2/n2; if(un>u*1.0001) return null; if(un>u) un=u;
-          const avg2=u>0?i/u:0, iB=i;
-          u-=un; i-=un*avg2; if(u<0.001){u=0;i=0;}
-          rc=Math.max(0,Math.round(iB-i)); }
+    else{ let un=+edit.u>0?+edit.u:a2/n2; if(rcOld!=null?mfOver(un,u,n2):un>u*1.0001) return null; if(un>u) un=u;
+          const avg2=perU!=null?perU:u>0?i/u:0, iB=i;
+          u-=un; i=Math.max(0,i-un*avg2); if(u<0.001){u=0;i=0;}
+          rc=Math.max(0,Math.round(iB-i)); sold=+un.toFixed(4); }
   }
-  return {u:+u.toFixed(4),i:Math.round(i),rc};
+  return {u:+u.toFixed(4),i:Math.round(i),rc,sold};
 }
 /* Edit or remove a RECORDED instalment/payout - the entries that moved units. An old tx with
    no stored nav gets that day's price looked up so the rewind uses what the entry actually
    did; failing that, the NAV box's value stands in. Kind is not editable - a SIP stays a SIP. */
+/* Did recording this entry move the fund's units? Instalments and payouts always do; a
+   withdrawal does when it came through Redeem, which stamps `rc`. A withdrawal without `rc`
+   is a diary line (or history typed in from before) and must not move anything when edited. */
+const mfMovedUnits=t=>t.kind==="sip"||t.kind==="swp"||(t.kind==="out"&&t.rc!=null);
 function mfTxUnitSheet(id){
   if(guestGuard()) return;
   if(maskGuard()) return;
   const t0=mfTxs()[id]; if(!t0) return;
-  if(!(t0.kind==="sip"||t0.kind==="swp")) return mfTxSheet(id);
+  if(!mfMovedUnits(t0)) return mfTxSheet(id);
   const f=mfunds()[t0.fid]; if(!f) return;
-  const isSip=t0.kind==="sip";
+  const isSip=t0.kind==="sip", isOut=t0.kind==="out";
   const U=+f.units||0, I=+f.inv||0;
   let navOld=+t0.nav>0?+t0.nav:0;
-  openSheet(isSip?"Edit instalment":"Edit payout",
+  /* Sold by units (or everything): the units are the fact, so a new NAV changes the AMOUNT.
+     Entries from before v105 carry no mark, and nothing is guessed about them: their amount
+     stays as typed and both boxes are there to correct. */
+  const byU=isOut&&!!t0.bu, uSold=+t0.u>0?+t0.u:navOld>0?(+t0.amt||0)/navOld:0;
+  const remath=(a,n)=>{
+    const same=!isSip&&uSold>0&&Math.abs(a-uSold*n)<=1;     /* same units, to the rupee */
+    return mfTxRemath(t0.kind,U,I,+t0.amt||0,navOld||n,a>0?{amt:a,nav:n,...(same?{u:uSold}:{})}:null,t0.rc,t0.u);
+  };
+  openSheet(isSip?"Edit instalment":isOut?"Edit withdrawal":"Edit payout",
     '<p class="hint" style="margin-top:4px"><b style="color:var(--ink)">'+esc(f.name)+'</b> \u00b7 '+
-      (isSip?'money in on ':'payout on ')+esc(t0.date||"")+'. Fixing it here puts the units and the cost right too.</p>'+
+      (isSip?'money in on ':isOut?'withdrawn on ':'payout on ')+esc(t0.date||"")+'. Fixing it here puts the units and the cost right too.</p>'+
     '<div class="f2"><div class="f"><label>Amount</label><input id="euA" class="mono" inputmode="decimal" value="'+(+t0.amt||0)+'"></div>'+
     '<div class="f"><label>Date</label><input id="euD" type="date" value="'+esc(t0.date||today())+'"></div></div>'+
     '<div class="f"><label>NAV</label><input id="euN" class="mono" inputmode="decimal" value="'+(navOld||+f.nav||"")+'"></div>'+
@@ -2917,36 +2960,53 @@ function mfTxUnitSheet(id){
     const el=$("#euPrev"); if(!el) return;
     const a=parseFloat($("#euA").value), n=parseFloat($("#euN").value);
     if(!(a>0)||!(n>0)){ el.innerHTML="Enter the amount and the NAV."; return; }
-    const e=mfTxRemath(t0.kind,U,I,+t0.amt||0,navOld||n,{amt:a,nav:n});
+    const e=remath(a,n);
     el.innerHTML=e?'The fund goes from <b>'+qfmt(U,3)+'</b> units \u00b7 cost '+rupee(I)+
-        ' to <b>'+qfmt(e.u,3)+'</b> units \u00b7 cost '+rupee(e.i)+'.'
-      :'That doesn\u2019t fit what the fund holds \u2014 the units would go below zero.';
+        ' to <b>'+qfmt(e.u,3)+'</b> units \u00b7 cost '+rupee(e.i)+'.'+
+        (byU&&!amtTyped?' It still sells the same '+qfmt(e.sold,3)+' units, so the amount follows the NAV.':'')
+      :'That doesn\u2019t fit what the fund holds \u2014 the units would go below zero. Check the amount as well as the NAV.';
   };
+  /* this sheet's own boxes, for the lookups below (see mfNavAuto) */
+  const aEl=$("#euA"), nEl=$("#euN"), dEl=$("#euD"), hEl=$("#euNavH");
+  let amtTyped=false;
+  const navMoved=()=>{ const n=parseFloat(nEl.value);
+    if(byU&&!amtTyped&&uSold>0&&n>0) aEl.value=Math.round(uSold*n);
+    prev(); };
   prev();
-  ["#euA","#euN"].forEach(sel=>$(sel).addEventListener("input",prev));
-  mfNavAuto(f.code,"#euD","#euN","#euNavH",prev,true);
+  aEl.addEventListener("input",()=>{ amtTyped=true; prev(); });
+  nEl.addEventListener("input",navMoved);
+  mfNavAuto(f.code,"#euD","#euN","#euNavH",navMoved,true);
   if(!navOld&&f.code&&t0.date)
-    mfNavOn(f.code,t0.date).then(r=>{ if(r){ navOld=r.nav;
-      const h=$("#euNavH"); if(h) h.textContent="This entry was saved without its price \u2014 unwinding it uses "+price(r.nav)+", the official one for its day.";
+    mfNavOn(f.code,t0.date).then(r=>{ if(r&&nEl.isConnected){ navOld=r.nav;
+      hEl.textContent="This entry was saved without its price \u2014 unwinding it uses "+price(r.nav)+", the official one for its day.";
       prev(); } });
+  /* saved on the day itself, before the price was out, an entry carries the day before's price:
+     say so, change nothing - the owner's own confirmation is the last word */
+  if(navOld&&f.code&&t0.date)
+    mfNavOn(f.code,t0.date).then(r=>{ const h=hEl;
+      if(!r||!nEl.isConnected||h.textContent||r.date!==t0.date||Math.abs(r.nav-navOld)<=navOld*5e-5) return;
+      if(dEl.value!==t0.date||parseFloat(nEl.value)!==navOld) return;
+      h.innerHTML='The official price for this day is <b>'+price(r.nav)+'</b>. '+
+        '<button type="button" class="linky" id="euUse">Use it</button>';
+      $("#euUse").addEventListener("click",()=>{ nEl.value=r.nav; h.textContent="Official price for the day."; navMoved(); }); });
   $("#euGo").addEventListener("click",()=>{
     const a=parseFloat($("#euA").value), n=parseFloat($("#euN").value), d=$("#euD").value;
     if(!(a>0)||!(n>0)) return showErr("#euErr","Amount and NAV are both needed.");
     if(!d) return showErr("#euErr","Pick the date.");
-    const e=mfTxRemath(t0.kind,U,I,+t0.amt||0,navOld||n,{amt:a,nav:n});
-    if(!e) return showErr("#euErr","That doesn\u2019t fit what the fund holds \u2014 the units would go below zero.");
+    const e=remath(a,n);
+    if(!e) return showErr("#euErr","That doesn\u2019t fit what the fund holds \u2014 the units would go below zero. Check the amount as well as the NAV.");
     mfWrite(M=>{
       const g=M.funds[t0.fid]; if(!g) return;
       g.units=e.u; g.inv=e.i;
       M.txs[id]={fid:t0.fid,kind:t0.kind,amt:Math.round(a),nav:n,date:d,...(t0.pid?{pid:t0.pid}:{}),
-        ...(e.rc!=null?{rc:e.rc}:{})};
+        ...(e.rc!=null?{rc:e.rc,u:e.sold}:{}),...(byU&&Math.abs(e.sold-uSold)<0.00011?{bu:1}:{})};
     });
     closeSheet(); setTab("mf");
   });
   $("#euDel").addEventListener("click",ev=>{
     const b=ev.currentTarget;
     const n=parseFloat($("#euN").value);
-    const e=mfTxRemath(t0.kind,U,I,+t0.amt||0,navOld||(n>0?n:+f.nav||0),null);
+    const e=remath(0,n>0?n:+f.nav||0);
     if(!e) return showErr("#euErr","This can\u2019t be unwound \u2014 the fund no longer holds these units. Use Edit fund to fix the numbers by hand.");
     if(b.dataset.armed!=="1"){ b.dataset.armed="1";
       b.textContent="Sure? Fund goes back to "+qfmt(e.u,3)+" units";
@@ -2959,6 +3019,7 @@ function mfTxSheet(id){
   if(guestGuard()) return;
   if(id&&maskGuard()) return;
   const it=id?mfTxs()[id]:null;
+  if(it&&mfMovedUnits(it)) return mfTxUnitSheet(id);   /* its NAV and units are editable there */
   /* lumpsum funds first (v103), so a new entry made from the Lumpsum tab lands on one of
      them by default instead of on a SIP fund, where it would vanish from that tab */
   const F=Object.entries(mfunds()).sort((a,b)=>(b[1].lump?1:0)-(a[1].lump?1:0));
@@ -2980,17 +3041,10 @@ function mfTxSheet(id){
   $("#tGo").addEventListener("click",()=>{
     const fid=$("#tF").value, amt=parseFloat($("#tA").value), d=$("#tD").value;
     if(!fid||!(amt>0)||!d) return showErr("#tErr","Fund, amount and date are required.");
-    /* `rc` (cost released) survives an edit like nav and pid do, but SCALED: this sheet can
-       change the amount and never touches the NAV, so the units the entry sold move with the
-       amount and the cost that came off moves in step. Carried over unscaled it would quietly
-       misprice the booked figure. Dropped outright if the entry stops being a withdrawal or
-       is moved to another fund, where a cost released from the old one means nothing - the
-       booked figure then falls back to the fund's average, which is the honest estimate. */
-    const rc0=it&&it.rc!=null&&isFinite(+it.rc)?+it.rc:null, a0=it?+it.amt||0:0;
+    /* an entry carrying `rc` never reaches this sheet (v105): it moved units, so it opens in
+       mfTxUnitSheet, which writes a fresh `rc` */
     mfWrite(M=>{ const k=id||uid();
-      const rc=rc0!=null&&a0>0?Math.max(0,Math.round(rc0*(amt/a0))):null;
-      M.txs[k]={fid,amt,date:d,kind,...(it&&it.pid?{pid:it.pid}:{}),...(it&&+it.nav>0?{nav:+it.nav}:{}),
-        ...(rc!=null&&kind==="out"&&it&&it.fid===fid?{rc}:{})};
+      M.txs[k]={fid,amt,date:d,kind,...(it&&it.pid?{pid:it.pid}:{}),...(it&&+it.nav>0?{nav:+it.nav}:{})};
     });
     closeSheet(); setTab("mf");
   });
@@ -3017,42 +3071,48 @@ function mfRedeemSheet(id){
       '<button aria-pressed="false" data-v="units">By units</button></div>'+
     '<div class="f2"><div class="f"><label id="rLab">Amount received</label><input id="rV" class="mono" inputmode="decimal" placeholder="0"></div>'+
     '<div class="f"><label>Date</label><input id="rD" type="date" value="'+today()+'"></div></div>'+
+    '<div class="f"><label>NAV it sold at</label><input id="rN" class="mono" inputmode="decimal" value="'+nav+'"></div>'+
+    '<div class="hint" id="rNavH" style="margin-top:2px"></div>'+
     '<div class="acts" style="padding:0 4px 4px"><button id="rAll">Redeem everything</button></div>'+
     '<div class="hint mono" id="rPrev"></div>'+
-    '<p class="hint">You hold <span class="mono">'+qfmt(uHave,3)+'</span> units at NAV <span class="mono">'+price(nav)+'</span> · '+
+    '<p class="hint">You hold <span class="mono">'+qfmt(uHave,3)+'</span> units, latest NAV <span class="mono">'+price(nav)+'</span> · '+
       'worth <span class="mono">'+rupee(uHave*nav)+'</span>, cost <span class="mono">'+rupee(invHave)+'</span>.</p>'+
     '<div class="err" id="rErr"></div>'+
     '<button class="primary" id="rGo">Record redemption</button>');
   const calc=()=>{
-    const v=parseFloat($("#rV").value);
-    if(!(v>0)) return null;
-    let units = mode==="units" ? v : v/nav;
-    if(units>uHave*1.0001) units=uHave;
-    const amt = mode==="units" ? units*nav : v;
+    const v=parseFloat($("#rV").value), n=parseFloat($("#rN").value);   /* the price of the day it sold, never assumed to be the latest */
+    if(!(v>0)||!(n>0)) return null;
+    let units = mode==="units" ? v : v/n;
+    const over = mfOver(units,uHave,n);
+    if(units>uHave) units=uHave;
+    const amt = mode==="units" ? units*n : v;
     const cost = invHave*(units/uHave);
-    return {units,amt,cost,gain:amt-cost,uLeft:Math.max(0,uHave-units),iLeft:Math.max(0,invHave-cost)};
+    return {units,amt,nav:n,over,cost,gain:amt-cost,uLeft:Math.max(0,uHave-units),iLeft:Math.max(0,invHave-cost)};
   };
   const draw=()=>{
     const c=calc(), el=$("#rPrev"); if(!el) return;
     if(!c){ el.innerHTML=""; return; }
+    if(c.over){ el.innerHTML='That is more than this fund holds'+(mode==="units"?' — check the units.':' at that NAV — check the amount and the NAV.'); return; }
     const full=c.uLeft<0.001;
     el.innerHTML='Redeeming <b>'+qfmt(c.units,3)+'</b> units for <b>'+rupee(c.amt)+'</b>'+
       ' · cost released '+rupee(c.cost)+' · gain <span class="'+cls(c.gain)+'">'+smoney(c.gain)+'</span><br>'+
       (full?'Nothing left — the fund stays on record as closed so its returns still count.'
-           :'Left with '+qfmt(c.uLeft,3)+' units, cost '+rupee(c.iLeft)+' (now worth '+rupee(c.uLeft*nav)+').');
+        :'Left with '+qfmt(c.uLeft,3)+' units, cost '+rupee(c.iLeft)+' (now worth '+rupee(c.uLeft*nav)+').');
   };
   $("#rM").addEventListener("click",e=>{const b=e.target.closest("button"); if(!b) return;
     mode=b.dataset.v;
     $("#rM").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b?"true":"false"));
     $("#rLab").textContent=mode==="units"?"Units redeemed":"Amount received"; draw();});
-  $("#rV").addEventListener("input",draw);
+  ["#rV","#rN"].forEach(sel=>$(sel).addEventListener("input",draw));
+  mfNavAuto(f.code,"#rD","#rN","#rNavH",draw);
   $("#rAll").addEventListener("click",()=>{
     mode="units"; $("#rM").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.v==="units"?"true":"false"));
     $("#rLab").textContent="Units redeemed"; $("#rV").value=String(uHave); draw();});
   $("#rGo").addEventListener("click",()=>{
     const c=calc(), d=$("#rD").value;
-    if(!c) return showErr("#rErr","Enter the amount or the units redeemed.");
+    if(!c) return showErr("#rErr","Enter "+(mode==="units"?"the units redeemed":"the amount received")+" and the NAV it sold at.");
     if(!d) return showErr("#rErr","Pick the redemption date.");
+    if(c.over) return showErr("#rErr","That is more than this fund holds. "+(mode==="units"?"Check the units":"Check the amount and the NAV")+", or the fund\u2019s units under Edit fund.");
     const full=c.uLeft<0.001;
     mfWrite(M=>{
       const g=M.funds[id]; if(!g) return;
@@ -3062,7 +3122,9 @@ function mfRedeemSheet(id){
       const i0=Math.round(+g.inv||0), iLeft=full?0:Math.round(c.iLeft);
       g.units=full?0:+c.uLeft.toFixed(4);
       g.inv=iLeft;
-      M.txs[uid()]={fid:id,kind:"out",amt:Math.round(c.amt),nav,date:d,rc:Math.max(0,i0-iLeft)};
+      M.txs[uid()]={fid:id,kind:"out",amt:Math.round(c.amt),nav:c.nav,date:d,rc:Math.max(0,i0-iLeft),
+        /* what was really sold; `bu` = entered in units, so the units are the fact and the amount follows the NAV */
+        u:+c.units.toFixed(4),...(mode==="units"?{bu:1}:{})};
     });
     mfSel=null; closeSheet(); setTab("mf");
   });
@@ -3291,9 +3353,7 @@ function bind(){
     b.addEventListener("click",()=>mfTxSheet(b.dataset.mftx));
     b.addEventListener("keydown",e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); mfTxSheet(b.dataset.mftx); } });});
   document.querySelectorAll("[data-mftxe]").forEach(b=>
-    b.addEventListener("click",()=>{const t=mfTxs()[b.dataset.mftxe];
-      if(t&&(t.kind==="sip"||t.kind==="swp")) mfTxUnitSheet(b.dataset.mftxe);
-      else mfTxSheet(b.dataset.mftxe);}));
+    b.addEventListener("click",()=>mfTxSheet(b.dataset.mftxe)));
   document.querySelectorAll("[data-mfp]").forEach(b=>
     b.addEventListener("click",()=>{mfPeriod=b.dataset.mfp; render();}));
   document.querySelectorAll("[data-mcus]").forEach(sl=>

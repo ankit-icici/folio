@@ -575,6 +575,16 @@ preserved across edits — see the booked-P&L section for `rc`.
     before's price as the answer. It also prefers the daily sync's price when that is newer, and
     returns null when the download failed instead of passing off an old price as the day's. The correction sheet names the official price when the saved
     one differs and offers "Use it"; it never changes an entry by itself.
+- **Every mfapi request has a time limit and a second try (v106, 2026-12-28).** mfapi answers in
+  about a second or, at random, not at all (measured: 2 of 12 requests hung, short and full alike),
+  which showed as "Couldn't look the price up" and left booked P&L waiting. `mfApi(path,waits)` is
+  the one way to call it: by default 6 s, then again with 12 s. Do not call mfapi with a bare
+  `fetch`, and never pass `mfNavFetch` straight to `.map` (the index would land in `day`).
+  Both warm-ups skip a fund that failed under a minute ago, so a render cannot start a retry loop.
+  `mfNavGet(code,day)` asks for a date range (from 40 days before the fund's first tx, or before
+  `day` if earlier) and falls back to the full history. `mfNavLo[code]` (stored as `lo`) is how far
+  back the copy reaches, and `mfNavCovers` checks both ends, so an earlier entry added later
+  triggers one fresh, longer download instead of reading as unpriceable.
 
 ### Booked P&L for the current FY (Home hero, v87-v90)
 

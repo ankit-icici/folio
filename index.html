@@ -474,7 +474,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v105";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v106";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false;
 
 /* ---------- utils ---------- */
@@ -1827,7 +1827,7 @@ async function mfSyncNav(){
   let changed=false;
   await Promise.all(ids.map(async id=>{
     try{
-      const j=await fetch("https://api.mfapi.in/mf/"+funds[id].code+"/latest",{cache:"no-store"}).then(r=>r.json());
+      const j=await mfApi(funds[id].code+"/latest");
       const row=(j.data||[])[0]; if(!row) return;
       const nav=parseFloat(row.nav), f=funds[id];
       if(!(nav>0)) return;
@@ -2268,20 +2268,54 @@ const planDoneIds=kind=>{const m={}; for(const d of planStatus(kind).done) m[d.i
    A failed or empty download is never cached - v95 cached `[]` on a bad reply, which left
    that fund unpriceable for the rest of the session. */
 const NAVH_KEY="nivesh_navh";
-let mfNavHist={}, mfNavAt={}, mfNavFail={};
+/* mfNavLo = how far back the copy reaches ("" = the fund's whole life) */
+let mfNavHist={}, mfNavAt={}, mfNavLo={}, mfNavFail={};
+const navIso=x=>x.slice(6,10)+"-"+x.slice(3,5)+"-"+x.slice(0,2);
 try{ const s=JSON.parse(localStorage.getItem(NAVH_KEY)||"{}");
   for(const [c,v] of Object.entries(s))
-    if(v&&Array.isArray(v.h)&&v.h.length&&v.at){ mfNavHist[c]=v.h; mfNavAt[c]=v.at; }
+    if(v&&Array.isArray(v.h)&&v.h.length&&v.at){ mfNavHist[c]=v.h; mfNavAt[c]=v.at;
+      mfNavLo[c]=typeof v.lo==="string"?v.lo:navIso(v.h[v.h.length-1].date); }   /* copies from before v106 */
 }catch(e){}
-const mfNavCovers=(code,day)=>!!mfNavHist[code]&&!!mfNavAt[code]&&day<=mfNavAt[code];
+const mfNavCovers=(code,day)=>!!mfNavHist[code]&&!!mfNavAt[code]&&day<=mfNavAt[code]&&day>=(mfNavLo[code]||"");
 const mfNavLoading={};
-function mfNavFetch(code){
+/* A real calendar day. An entry with any other date can never be priced, so it must not ask. */
+const mfDayOk=x=>typeof x==="string"&&/^\d{4}-\d\d-\d\d$/.test(x)&&isFinite(Date.parse(x+"T00:00:00Z"));
+/* The first day a fund's prices are needed from: 40 days before its first recorded tx, or before
+   `day` when that is earlier. "" = nothing recorded and no day asked for. */
+function mfNavFrom(code,day){
+  const ok=mfDayOk;
+  let lo=ok(day)?day:"";
+  for(const t of Object.values(mfTxs())){ const f=mfunds()[t.fid];
+    if(f&&+f.code===+code&&ok(t.date)&&(!lo||t.date<lo)) lo=t.date; }
+  return lo?new Date(Date.parse(lo+"T00:00:00Z")-40*864e5).toISOString().slice(0,10):"";
+}
+/* One request to mfapi, asked again when it does not answer (v106). Measured 2026-12-28: a reply
+   takes about a second or never comes, at random, so a short wait and a second try beats a long
+   wait. `waits` = the limit for each try, in ms. Throws when every try failed. */
+async function mfApi(path,waits=[6e3,12e3]){
+  for(let i=0;i<waits.length;i++){
+    if(i) await new Promise(r=>setTimeout(r,400));
+    const c=new AbortController(), tm=setTimeout(()=>c.abort(),waits[i]);
+    try{
+      const r=await fetch("https://api.mfapi.in/mf/"+path,{cache:"no-store",signal:c.signal});
+      if(r.ok) return await r.json();
+    }catch(e){}
+    finally{ clearTimeout(tm); }
+  }
+  throw new Error("mfapi did not answer");
+}
+/* A fund's prices for the stretch that is needed, and only failing that its whole life. */
+async function mfNavGet(code,day){
+  const from=mfNavFrom(code,day), rows=j=>j&&Array.isArray(j.data)?j.data:[];
+  if(from) try{ const h=rows(await mfApi(code+"?startDate="+from+"&endDate="+today())); if(h.length) return {h,lo:from}; }catch(e){}
+  return {h:rows(await mfApi(code,from?[25e3]:[12e3,25e3])),lo:""};
+}
+function mfNavFetch(code,day){
   if(!mfNavLoading[code]) mfNavLoading[code]=(async()=>{
     try{
-      const j=await fetch("https://api.mfapi.in/mf/"+code,{cache:"no-store"}).then(r=>r.json());
-      const h=(j&&Array.isArray(j.data))?j.data:[];
+      const {h,lo}=await mfNavGet(code,day);
       if(!h.length) throw 0;
-      mfNavHist[code]=h; mfNavAt[code]=today(); delete mfNavFail[code];
+      mfNavHist[code]=h; mfNavAt[code]=today(); mfNavLo[code]=lo; delete mfNavFail[code];
       for(const k in mfNavMemo) if(k.startsWith(code+":")) delete mfNavMemo[k];
       mfNavKeep();
     }catch(e){ mfNavFail[code]=Date.now(); }
@@ -2300,16 +2334,16 @@ function mfNavKeep(){
     for(const [c,h] of Object.entries(mfNavHist)){
       if(!mfNavAt[c]) continue;
       const lo=first[c]?new Date(Date.parse(first[c]+"T00:00:00Z")-40*864e5).toISOString().slice(0,10):"";
-      out[c]={at:mfNavAt[c],h:h.filter(r=>(r.date.slice(6,10)+"-"+r.date.slice(3,5)+"-"+r.date.slice(0,2))>=lo)};
+      const had=mfNavLo[c]||"";
+      out[c]={at:mfNavAt[c],lo:lo>had?lo:had,h:h.filter(r=>navIso(r.date)>=lo)};
     }
     localStorage.setItem(NAVH_KEY,JSON.stringify(out));
   }catch(e){}
 }
 async function mfNavOn(code,day){
-  const iso=x=>x.slice(6,10)+"-"+x.slice(3,5)+"-"+x.slice(0,2);
   const find=()=>{
     for(const r of mfNavHist[code]||[]){
-      const d=iso(r.date);
+      const d=navIso(r.date);
       if(d<=day){ const n=parseFloat(r.nav); return n>0?{nav:n,date:d}:null; }
     }
     return null;
@@ -2317,9 +2351,11 @@ async function mfNavOn(code,day){
   try{
     /* the daily sync (/latest) can be a day ahead of the kept history */
     const f=Object.values(mfunds()).find(x=>+x.code===+code&&+x.nav>0&&/^\d\d-\d\d-\d{4}$/.test(x.navDate||""));
-    const syn=f&&iso(f.navDate)<=day?{nav:+f.nav,date:iso(f.navDate)}:null;
+    const syn=f&&navIso(f.navDate)<=day?{nav:+f.nav,date:navIso(f.navDate)}:null;
     if(syn&&syn.date===day) return syn;
-    if(!mfNavCovers(code,day)) await mfNavFetch(code);
+    if(!mfNavCovers(code,day)) await mfNavFetch(code,day);
+    /* that may have been a download already on its way for a later stretch - ask for this day too */
+    for(let i=0;i<3&&day<=today()&&!mfNavCovers(code,day)&&!mfNavFail[code];i++) await mfNavFetch(code,day);
     /* still not covered = the download failed. What is on the device may be months old, and an
        old price must never pass for this day's */
     if(!mfNavCovers(code,day)) return null;
@@ -2328,7 +2364,7 @@ async function mfNavOn(code,day){
        to the day may only hold the price before it, so look again (at most once a day). */
     if(r&&r.date<day&&mfNavAt[code]<today()&&
        Date.parse(mfNavAt[code]+"T00:00:00Z")-Date.parse(day+"T00:00:00Z")<4*864e5){
-      await mfNavFetch(code); r=find();
+      await mfNavFetch(code,day); r=find();
     }
     return syn&&(!r||syn.date>r.date)?syn:r;
   }catch(e){}
@@ -2473,31 +2509,30 @@ function mfLumpFate(fid){
 let mfLumpWarming=false, mfLumpTimer=0;
 async function mfWarmLump(){
   if(mfLumpWarming||tab!=="mf"||mfTab!=="tx") return;
-  const F=mfunds(), need=new Set();
+  const F=mfunds(), need=new Set(); let later=false;
   for(const t of Object.values(mfTxs())){
     if(t.kind!=="in") continue;
     const f=F[t.fid]; if(!f||!f.code) continue;
-    if(mfNavFail[f.code]&&Date.now()-mfNavFail[f.code]<60e3) continue;   /* failed under a minute ago */
-    if(Object.values(mfTxs()).some(x=>x.fid===t.fid&&x.date<=today()&&!(+x.nav>0)&&!mfNavCovers(f.code,x.date)))
-      need.add(f.code);
+    if(Object.values(mfTxs()).some(x=>x.fid===t.fid&&mfDayOk(x.date)&&x.date<=today()&&!(+x.nav>0)&&!mfNavCovers(f.code,x.date)))
+      if(mfNavFail[f.code]&&Date.now()-mfNavFail[f.code]<60e3) later=true; else need.add(f.code);   /* failed under a minute ago: not at once */
   }
-  if(!need.size) return;
+  const again=()=>{ clearTimeout(mfLumpTimer); mfLumpTimer=setTimeout(()=>{ mfLumpTimer=0; mfWarmLump(); },61e3); };
+  if(!need.size){ if(later&&!mfLumpTimer) again(); return; }
   mfLumpWarming=true;
-  try{ await Promise.all([...need].map(mfNavFetch)); }
+  try{ await Promise.all([...need].map(c=>mfNavFetch(c))); }
   finally{ mfLumpWarming=false; }
   /* A failed download leaves its fund in mfNavFail, so the render below cannot start another
      at once (the check above); one timer, replaced rather than stacked, tries again. */
-  clearTimeout(mfLumpTimer);
-  if([...need].some(c=>!mfNavCovers(c,today()))) mfLumpTimer=setTimeout(mfWarmLump,61e3);
+  if(later||[...need].some(c=>mfNavFail[c])) again();
   safeRender();
 }
 /* The line under a deposit in the Lumpsum view. */
 /* A payout that still needs its fund's NAV history to be priced: fetch the history once,
    then re-render so the booked figure fills itself in. Read-only, like mfFillTxNavs. */
-let mfNavWarming=false;
+let mfNavWarming=false, mfNavTimer=0;
 async function mfWarmNavs(){
   if(mfNavWarming) return;
-  const F=mfunds(), [wa,wb]=fyWindow(0), need=new Set();
+  const F=mfunds(), [wa,wb]=fyWindow(0), need=new Set(); let later=false;
   for(const t of Object.values(mfTxs())){
     if(t.kind!=="swp"&&t.kind!=="out") continue;      /* a payout this FY prices its whole fund */
     if(!(t.date>=wa&&t.date<=wb)) continue;
@@ -2505,17 +2540,19 @@ async function mfWarmNavs(){
     if(!f||!f.code||!mfCounted(f)) continue;
     /* FIFO needs the PURCHASES priced too, so any un-navved tx the kept history does not
        reach (v96: a device copy answers up to the day it was fetched) wants a download */
-    if(Object.values(mfTxs()).some(x=>x.fid===t.fid&&!(+x.nav>0)&&!mfNavCovers(f.code,x.date)))
-      need.add(f.code);
+    if(Object.values(mfTxs()).some(x=>x.fid===t.fid&&mfDayOk(x.date)&&x.date<=today()&&!(+x.nav>0)&&!mfNavCovers(f.code,x.date)))
+      if(mfNavFail[f.code]&&Date.now()-mfNavFail[f.code]<60e3) later=true; else need.add(f.code);   /* failed under a minute ago: every render comes here */
   }
-  if(!need.size) return;
+  const again=()=>{ clearTimeout(mfNavTimer); mfNavTimer=setTimeout(()=>{ mfNavTimer=0; mfWarmNavs(); },61e3); };
+  if(!need.size){ if(later&&!mfNavTimer) again(); return; }
   mfNavWarming=true;
-  /* all at once, not one after another: a single download has been measured at 60 s */
-  try{ await Promise.all([...need].map(mfNavFetch)); }
+  /* all at once, not one after another: one slow fund must not hold up the rest */
+  try{ await Promise.all([...need].map(c=>mfNavFetch(c))); }
   finally{ mfNavWarming=false; }
+  /* a download that failed is tried again a minute later rather than on the next tap; one
+     timer, replaced rather than stacked */
+  if(later||[...need].some(c=>mfNavFail[c])) again();
   safeRender();
-  /* a download that failed is tried again a minute later rather than on the next tap */
-  if([...need].some(c=>!mfNavCovers(c,today()))) setTimeout(mfWarmNavs,60e3);
 }
 /* Fills the NAV line on ledger rows whose tx predates v85 (no nav stored) from the per-fund
    history cache. Purely cosmetic and read-only - it never writes to the document. Rows are
@@ -2525,7 +2562,7 @@ async function mfFillTxNavs(){
     const i=el.dataset.txnav.indexOf(":"), fid=el.dataset.txnav.slice(0,i), d=el.dataset.txnav.slice(i+1);
     const f=mfunds()[fid];
     if(!f||!f.code||!d){ el.textContent="NAV —"; continue; }
-    const r=await mfNavOn(f.code,d);
+    const r=mfNavFail[f.code]&&Date.now()-mfNavFail[f.code]<60e3&&!mfNavCovers(f.code,d)?null:await mfNavOn(f.code,d);
     if(!el.isConnected) return;                     /* the list was re-rendered - stop */
     el.textContent=r?"NAV "+price(r.nav):"NAV —";
   }
@@ -2778,6 +2815,7 @@ function mfCustomHTML(){
 }
 /* sheets */
 function mfPlanSheet(kind,id){
+  clearTimeout(mfTimer); mfSeq++;   /* a search from an earlier sheet must not answer into this one */
   if(guestGuard()) return;
   if(id&&maskGuard()) return;
   const items=kind==="sip"?mfSips():mfSwps(), it=id?items[id]:null;
@@ -2842,7 +2880,7 @@ function mfPlanSheet(kind,id){
     mfTimer=setTimeout(async()=>{
       const mine=++mfSeq;
       try{
-        const j=await fetch("https://api.mfapi.in/mf/search?q="+encodeURIComponent(q)).then(r=>r.json());
+        const j=await mfApi("search?q="+encodeURIComponent(q));
         if(mine!==mfSeq) return;
         const lst=(j||[]).slice(0,6);
         $("#pNSug").innerHTML=lst.length?'<div class="sug">'+lst.map(r=>
@@ -2852,7 +2890,7 @@ function mfPlanSheet(kind,id){
         document.querySelectorAll("[data-pnc]").forEach(b=>b.addEventListener("click",async()=>{
           npick={code:+b.dataset.pnc,name:b.dataset.pnn,nav:0};
           $("#pNName").value=npick.name; $("#pNSug").innerHTML=""; drawNPick();
-          try{ const jj=await fetch("https://api.mfapi.in/mf/"+npick.code+"/latest").then(r=>r.json());
+          try{ const me=npick, jj=await mfApi(me.code+"/latest"); if(npick!==me) return;
             const row=(jj.data||[])[0]; if(row){ npick.nav=parseFloat(row.nav); npick.navDate=row.date; drawNPick(); } }catch(e){}
         }));
       }catch(e){ if(mine===mfSeq) $("#pNSug").innerHTML='<p class="hint">Couldn’t reach the NAV service — the name you typed is kept.</p>'; }
@@ -3133,6 +3171,7 @@ function mfRedeemSheet(id){
 /* add or edit one fund - the scheme search fills code, name and NAV */
 let mfTimer=null, mfSeq=0;
 function mfSheet(id){
+  clearTimeout(mfTimer); mfSeq++;   /* a search from an earlier sheet must not answer into this one */
   if(guestGuard()) return;
   if(id&&maskGuard()) return;
   const f=id?mfunds()[id]:null;
@@ -3174,7 +3213,7 @@ function mfSheet(id){
     mfTimer=setTimeout(async()=>{
       const mine=++mfSeq;
       try{
-        const j=await fetch("https://api.mfapi.in/mf/search?q="+encodeURIComponent(q)).then(r=>r.json());
+        const j=await mfApi("search?q="+encodeURIComponent(q));
         if(mine!==mfSeq) return;
         const list=(j||[]).slice(0,6);
         $("#mSug").innerHTML=list.length?'<div class="sug">'+list.map(r=>
@@ -3184,7 +3223,7 @@ function mfSheet(id){
         document.querySelectorAll("[data-mfc]").forEach(b=>b.addEventListener("click",async()=>{
           pick={code:+b.dataset.mfc,name:b.dataset.mfn,nav:0};
           $("#mName").value=pick.name; $("#mSug").innerHTML=""; drawPick();
-          try{ const jj=await fetch("https://api.mfapi.in/mf/"+pick.code+"/latest").then(r=>r.json());
+          try{ const me=pick, jj=await mfApi(me.code+"/latest"); if(pick!==me) return;
             const row=(jj.data||[])[0]; if(row){ pick.nav=parseFloat(row.nav); pick.navDate=row.date; drawPick(); } }catch(e){}
         }));
       }catch(e){ if(mine===mfSeq) $("#mSug").innerHTML='<p class="hint">Couldn’t reach the NAV service.</p>'; }
@@ -3648,7 +3687,7 @@ async function watchPrices(){
   const from=new Date(Date.now()-14*86400000).toISOString().slice(0,10);
   await Promise.all(funds.map(async([id,w])=>{
     try{
-      const j=await fetch("https://api.mfapi.in/mf/"+w.code+"?startDate="+from+"&endDate="+today()).then(r=>r.json());
+      const j=await mfApi(w.code+"?startDate="+from+"&endDate="+today());
       const rows=(j&&j.data)||[], a=parseFloat((rows[0]||{}).nav), b=parseFloat((rows[1]||{}).nav);
       const d=rows[0]?rows[0].date.split("-"):null;
       const when=d?new Date(d[2]+"-"+d[1]+"-"+d[0]+"T00:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short"}):"";
@@ -3711,7 +3750,7 @@ function watchSheet(){
           const j=await fetch(api("action=search&q="+encodeURIComponent(q))).then(r=>r.json());
           list=(j.results||[]).slice(0,6).map(r=>({k:"s",s:r.s,n:r.n}));
         }else{
-          const j=await fetch("https://api.mfapi.in/mf/search?q="+encodeURIComponent(q)).then(r=>r.json());
+          const j=await mfApi("search?q="+encodeURIComponent(q));
           list=(j||[]).slice(0,6).map(r=>({k:"f",code:r.schemeCode,n:r.schemeName}));
         }
         const box=$("#wSug"); if(mine!==watchSeq||!box) return;

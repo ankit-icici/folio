@@ -1,6 +1,6 @@
 /* ------------------------------------------------------------------------
    Mirror of the Apps Script project HEAD, which is also what the web app serves
-   (Apps Script deployment "Version 18"; its own `?action=ping` reports v:20 -
+   (Apps Script deployment "Version 19"; its own `?action=ping` reports v:21 -
    the two counters are unrelated, do not try to make them match).
    The editor is the source of truth: re-read it before changing anything.
    ------------------------------------------------------------------------ */
@@ -763,7 +763,7 @@ function setupDailyBackup(){
 
 function doGet(e){
   var p=(e&&e.parameter)||{};
-  if(p.action==='ping') return json_({ok:true,v:20});
+  if(p.action==='ping') return json_({ok:true,v:21});
   var a=auth_(p);
   if(a.err) return json_({error:a.err});
   if(p.action==='login') return json_({ok:true,u:a.u,guest:!!a.guest});
@@ -864,6 +864,27 @@ function doGet(e){
   }
   return json_({ok:true});
 }
+/* `base` (app v110): the savedAt stamps of every copy that device has taken in. A stored copy that is
+   not among them came from another device meanwhile, so replacing it would undo that work: the app is
+   told ("stale"), loads it, combines the two and saves again. Older app builds send no `base`. */
+function save_(a,body){
+  var ff=fileFor_(a.h);
+  var inc=body.data||{};
+  if(ff.f){
+    var txt='',old=null;
+    try{ txt=ff.f.getBlob().getDataAsString(); }catch(e1){ return json_({error:'busy'}); }   /* unread is not unchanged */
+    try{ old=JSON.parse(txt); }catch(e2){}
+    if(old){
+      if(Array.isArray(body.base)&&old.savedAt&&body.base.indexOf(old.savedAt)<0) return json_({error:'stale'});
+      var bad=body.force===true?null:shrunk_(old,inc);         /* a restore he confirmed may remove things */
+      if(bad) return json_({error:'suspicious_save',section:bad.k,was:bad.o,now:bad.n});
+    }
+  }
+  var s=JSON.stringify(inc);
+  if(ff.f){snapshot_(a.h,ff.f);ff.f.setContent(s);}
+  else{DriveApp.createFile(ff.name,s,'application/json');}
+  return json_({saved:true,t:new Date().toISOString()});
+}
 function doPost(e){
   var p=(e&&e.parameter)||{};
   var body={};
@@ -912,19 +933,10 @@ function doPost(e){
     return json_({ok:true,guest:true});
   }
   if(body.action==='save'){
-    var ff=fileFor_(a.h);
-    var inc=body.data||{};
-    if(ff.f&&body.force!==true){
-      try{
-        var old=JSON.parse(ff.f.getBlob().getDataAsString());
-        var bad=shrunk_(old,inc);
-        if(bad) return json_({error:'suspicious_save',section:bad.k,was:bad.o,now:bad.n});
-      }catch(e2){}
-    }
-    var s=JSON.stringify(inc);
-    if(ff.f){snapshot_(a.h,ff.f);ff.f.setContent(s);}
-    else{DriveApp.createFile(ff.name,s,'application/json');}
-    return json_({saved:true,t:new Date().toISOString()});
+    /* one save at a time: each reads the stored copy before it replaces it */
+    var lk=LockService.getScriptLock();
+    if(!lk.tryLock(10000)) return json_({error:'busy'});
+    try{ return save_(a,body); } finally{ lk.releaseLock(); }
   }
   if(body.action==='unregister'){
     var ff2=fileFor_(a.h);

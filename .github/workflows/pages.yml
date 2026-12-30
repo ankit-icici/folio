@@ -31,6 +31,7 @@ jobs:
       - run: node tools/mail_test.js
       - run: node tools/nav_test.js
       - run: node tools/update_test.js
+      - run: node tools/sync_test.js
 
   package:
     needs: check

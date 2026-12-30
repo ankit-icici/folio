@@ -478,7 +478,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v109";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v110";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false, editSeq=0;   /* editSeq: how many times something changed here */
 
 /* ---------- utils ---------- */
@@ -523,7 +523,34 @@ function cycleTheme(){
 }
 
 /* ---------- persistence ---------- */
-function cacheLocal(){ try{localStorage.setItem("nivesh_cache_"+AUTH.u,JSON.stringify({stocks,txns,meta,idx}));}catch(e){} }
+function cacheLocal(){ try{localStorage.setItem("nivesh_cache_"+AUTH.u,JSON.stringify({stocks,txns,meta,idx,known}));}catch(e){} }
+/* Two devices, one document. Every saved copy carries `savedAt`; `known` lists the copies this device
+   has already taken in (loaded or sent), newest last. A save tells the server that list, and the server
+   refuses ("stale") when it holds a copy that is not on it: another device saved meanwhile. Then the
+   new copy is loaded, both are combined (mergeBooks) and saved. `synced` is the last server copy seen
+   here, the common ground for that. `tries`: saves sent whose answer never came. One may have arrived
+   all the same; a copy built on it says so (`seen`, its writer's list), and then IT is the common ground. */
+let known=[], synced=null, stale=false, tries=[];
+const TABID=Math.random().toString(36).slice(2);
+function took(at){ if(at) known=known.filter(x=>x!==at).concat(at).slice(-40); }
+/* A change the server has not confirmed stays on this device, so closing the app cannot lose it. */
+const unsentKey=()=>"nivesh_unsent_"+AUTH.u;
+function keepUnsent(){
+  if(!AUTH||isGuest()) return;
+  const put=tries=>localStorage.setItem(unsentKey(),JSON.stringify({id:TABID,mine:liveDoc(),synced,known,tries,force:saveForce}));
+  try{
+    if(pendingSave&&!saveNo){ try{ put(tries); }catch(e){ put([]); } return; }
+    const o=JSON.parse(localStorage.getItem(unsentKey())||"null");
+    if(o&&o.id===TABID) localStorage.removeItem(unsentKey());          /* another tab's is its own business */
+  }catch(e){ try{localStorage.removeItem(unsentKey());}catch(e2){} }
+}
+function takeUnsent(){                   /* on opening: pick up what was not confirmed. The load that follows combines it */
+  if(!AUTH||isGuest()) return false;
+  let o=null; try{ o=JSON.parse(localStorage.getItem(unsentKey())||"null"); }catch(e){}
+  if(!o||!o.mine||!o.mine.stocks||!Array.isArray(o.known)) return false;
+  applyDoc(o.mine); synced=o.synced||null; known=o.known; tries=Array.isArray(o.tries)?o.tries.map(t=>({...t,seq:-1})):[]; saveForce=o.force===true; pendingSave=true; ready=true; editSeq++;
+  cacheLocal(); keepUnsent(); return true;
+}
 /* The document, in one place. Anything that leaves the app - a save, an export,
    a comparison - must go through here, or a section gets forgotten again. */
 function liveDoc(){
@@ -533,28 +560,38 @@ function liveDoc(){
     ...(meta.mf?{mf:meta.mf}:{}),
     ...(meta.watch?{watch:meta.watch}:{})};
 }
-/* saving: the save on its way. saveForce: a restore he confirmed stays "yes, replace it" until it is
-   stored. saveNo: the server refused the last change (it looked like data loss). */
-let saving=null, saveForce=false, saveNo=false;
+/* saving: the save on its way. saveForce: a restore he confirmed may remove things, until it is stored;
+   for ten minutes (replaceTill) it also replaces whatever another device saved, after that it is combined.
+   saveNo: the server refused the last change (it looked like data loss). saveErr: the last try failed. */
+let saving=null, saveForce=false, saveNo=false, saveErr=false, replaceTill=0;
 async function saveNow(){
   if(isGuest()){ pendingSave=false; return; }
-  if(Date.now()<backoffUntil) return;                /* locked for a few minutes: still to be saved */
+  saveErr=Date.now()<backoffUntil;
+  if(saveErr) return;                                /* locked for a few minutes: still to be saved */
   /* the document is saved whole: saving the old copy now would undo what another phone just did */
   if(loadP&&!document.hidden) await Promise.race([loadP,new Promise(r=>setTimeout(r,15e3))]);
   /* one at a time: an older copy that lands last would undo the newer one (a page being hidden can't wait) */
   const till=Date.now()+15e3;
   while(saving&&!document.hidden&&Date.now()<till) await Promise.race([saving,new Promise(r=>setTimeout(r,till-Date.now()))]);
   if(!AUTH||!pendingSave) return;
-  const seq=editSeq; let done; const me=saving=new Promise(r=>{ done=r; });
+  const seq=editSeq, who=AUTH.u; let done; const me=saving=new Promise(r=>{ done=r; });
   try{
-    const body=JSON.stringify({action:"save",force:saveForce,
-      data:{...liveDoc(),savedAt:new Date().toISOString()}});
+    /* the same change sent again keeps its stamp */
+    const again=tries.find(t=>t.seq===seq), at=again?again.at:new Date().toISOString(), base=known.concat((synced&&synced.savedAt)||[]);
+    const data={...liveDoc(),savedAt:at,seen:base.filter(x=>x!==at)};
+    const body=JSON.stringify({action:"save",force:saveForce,base,data}), sent=JSON.stringify(data);
+    took(at); tries=tries.filter(t=>t.at!==at).concat({at,seq,doc:JSON.parse(sent)}).slice(-3);
+    keepUnsent();                                    /* before sending: the answer may never reach us */
     /* keepalive lets the save finish after the tab hides, but the browser rejects
        keepalive bodies over 64KB outright - a large document must go without it */
     const r=await fetch(api(""),{method:"POST",headers:{"Content-Type":"text/plain"},
       body,keepalive:body.length<60000});
-    const j=await r.json(); pendingSave=!j.saved||seq!==editSeq;   /* changed again meanwhile: that is still to be saved */
+    const j=await r.json(); if(!AUTH||AUTH.u!==who) return;      /* signed out meanwhile */
+    pendingSave=!j.saved||seq!==editSeq;   /* changed again meanwhile: that is still to be saved */
+    saveErr=!j.saved&&j.error!=="stale";
     if(j.saved&&seq===editSeq) saveForce=saveNo=false;           /* not by an older save landing after his yes */
+    if(j.saved){ synced=JSON.parse(sent); tries=tries.filter(t=>t.seq>seq); stale=false; cacheLocal(); }
+    if(j.error==="stale"){ stale=true; setTimeout(saveAgain,0); }                    /* another device saved: combine first */
     if(j.error==="suspicious_save"){
       saveNo=true;
       const st=$("#status");
@@ -564,19 +601,24 @@ async function saveNow(){
             ". Your saved data is untouched — reload the app."
           : "Save blocked: this looked like it would erase data. Your saved data is untouched — reload the app."; }
     }
-  }catch(e){ pendingSave=true; }
-  finally{ done(); if(saving===me) saving=null; }
+  }catch(e){ if(AUTH&&AUTH.u===who) pendingSave=saveErr=true; }
+  finally{ done(); if(saving===me) saving=null; keepUnsent(); }
   renderHeroOnly();
 }
 function saveRemote(force){
   if(!AUTH||isGuest()) return;
   cacheLocal();
-  if(force===true) saveForce=true;
-  clearTimeout(saveTimer); pendingSave=true; saveNo=false; editSeq++; renderHeroOnly();
+  if(force===true){ saveForce=true; replaceTill=Date.now()+6e5; }
+  clearTimeout(saveTimer); pendingSave=true; saveNo=false; editSeq++; keepUnsent(); renderHeroOnly();
   saveTimer=setTimeout(saveNow,1200);
 }
 /* a save that failed (no internet, locked) goes out again by itself; a refused one does not */
-function saveAgain(){ if(AUTH&&pendingSave&&!saving&&!saveNo&&!document.hidden) saveNow(); }
+function saveAgain(){
+  if(!AUTH||!pendingSave||saving||saveNo||document.hidden) return;
+  if(!stale){ saveNow(); return; }
+  /* loading swaps the data under an open form or a half-typed number: wait until it is closed */
+  if(!sheetOpen&&!typing()) loadRemote().then(ok=>{ if(ok) safeRender(); });
+}
 setInterval(saveAgain,60000);
 let lastLoadAt=0, backoffUntil=0;
 function authGone(err){
@@ -590,24 +632,67 @@ function authGone(err){
   }
   return false;
 }
-/* Something was changed here while a fresh copy was on its way: keep both. `base` is what this
-   device had when it asked, `mine` what it has now, `theirs` the copy that came. What changed here
-   wins, everything else comes from the fresh copy; a fund's units and cost take both changes. */
-function mergeDoc(base,mine,theirs,key){
+/* Something was changed here and the server has a newer copy: keep both. `base` is the copy both
+   started from, `mine` what this device has now, `theirs` the server's. What changed here wins,
+   everything else comes from the server; a fund's units and cost take both changes. */
+function mergeDoc(base,mine,theirs,key,up){
   const J=JSON.stringify, obj=x=>x&&typeof x==="object"&&!Array.isArray(x);
   if(J(mine)===J(base)) return theirs;
   if(J(theirs)===J(base)) return mine;
   if((key==="units"||key==="inv")&&[base,mine,theirs].every(x=>typeof x==="number")) return Math.max(0,+(theirs+mine-base).toFixed(4));
-  if(!obj(mine)||!obj(theirs)) return mine;
+  if(!obj(mine)||!obj(theirs)||/^(txs|txns|lots)$/.test(up)) return mine;          /* one entry is never half of each */
   const out={}, b=obj(base)?base:{};
-  for(const k of new Set([...Object.keys(theirs),...Object.keys(mine)])){ const v=mergeDoc(b[k],mine[k],theirs[k],k); if(v!==undefined) out[k]=v; }
+  for(const k of new Set([...Object.keys(theirs),...Object.keys(mine)])){ const v=mergeDoc(b[k],mine[k],theirs[k],k,key); if(v!==undefined) out[k]=v; }
+  return out;
+}
+/* mergeDoc for a whole document. A fund's units and cost are moved by its entries AND can be typed in
+   the fund's own form, so they are combined in three steps: take the effect of every entry that changed
+   out of all three copies, combine what is left (only the typed corrections), then add the effects of
+   the entries that are in the result. So an entry both sides have - the same SIP recorded on two
+   phones, or our own save whose answer got lost - counts once, and two different ones both count. */
+function mergeBooks(base,mine,theirs){
+  const C=x=>JSON.parse(JSON.stringify(x||{})), J=JSON.stringify, B=C(base), M=C(mine), T=C(theirs), touched=new Set(), vague=new Set();
+  const X=d=>(d.mf&&d.mf.txs)||{}, FF=d=>(d.mf&&d.mf.funds)||{};
+  const move=(d,t,s)=>{
+    const f=t&&FF(d)[t.fid]; if(!f||!mfMovedUnits(t)) return;
+    const buy=mfMoneyIn(t), u=+t.u>0?+t.u:+t.nav>0?(+t.amt||0)/+t.nav:NaN, c=buy?+t.amt:t.rc==null?NaN:+t.rc;
+    if(!isFinite(u)||!isFinite(c)){ vague.add(t.fid); return; }          /* an old payout without its cost: left in */
+    touched.add(t.fid); if(!buy) s=-s; f.units=(+f.units||0)+s*u; f.inv=(+f.inv||0)+s*c;
+  };
+  const bx=X(B), mx=X(M), tx=X(T);
+  /* the same instalment under two ids (typed on one phone, recorded by Folio on the other) */
+  const keys=t=>(t.ml&&t.ml!=="owner"?t.ml.split(",").map(x=>"m"+x):[]).concat(t.pid?["p"+t.pid+":"+mfTxMonth(t)]:[]);
+  const have=new Set(Object.keys(mx).filter(k=>!bx[k]).flatMap(k=>keys(mx[k])));
+  for(const k of Object.keys(tx)) if(!bx[k]&&!mx[k]&&keys(tx[k]).some(x=>have.has(x))){ move(T,tx[k],-1); delete tx[k]; }
+  const all=[...new Set([bx,mx,tx].flatMap(Object.keys))].filter(k=>J(mx[k])!==J(bx[k])||J(tx[k])!==J(bx[k]));
+  for(const k of all){ move(B,bx[k],-1); move(M,mx[k],-1); move(T,tx[k],-1); }
+  /* rounding leaves crumbs; a fund the entries alone had moved must read as unchanged (it may be deleted on the other side) */
+  const near={units:.01,inv:1.5}, tidy=d=>{ for(const id in FF(d)){ const f=FF(d)[id], b=FF(B)[id]; if(b&&f!==b) for(const k in near) if(typeof b[k]==="number"&&Math.abs(f[k]-b[k])<(k==="units"?.002:near[k])&&touched.has(id)) f[k]=b[k]; } };
+  tidy(M); tidy(T);
+  /* a stock or fund deleted on either side stays deleted: prices move inside them all day, which is not an edit */
+  const SS=d=>d.stocks||{}, had={};
+  for(const G of [SS,FF]) for(const id of new Set([B,M,T].flatMap(d=>Object.keys(G(d))))){ had[id]=1; if(G(B)[id]&&!(G(M)[id]&&G(T)[id])){ delete G(M)[id]; delete G(T)[id]; } }
+  const out=mergeDoc(B,M,T), of=FF(out);
+  for(const id in of) for(const k in near){
+    const m=FF(M)[id]&&FF(M)[id][k], t=FF(T)[id]&&FF(T)[id][k], b=(FF(B)[id]&&FF(B)[id][k])||0;
+    if(typeof m!=="number"||typeof t!=="number") continue;
+    of[id][k]=Math.abs(m-t)<near[k]?m:Math.abs(m-b)<near[k]||Math.abs(t-b)<near[k]||vague.has(id)?t+m-b:m;     /* typed on both sides: this device's */
+  }
+  for(const k of all) move(out,X(out)[k],1);
+  for(const id in of){ const f=of[id];
+    for(const k in near) if(typeof f[k]==="number") f[k]=Math.max(0,+f[k].toFixed(4));
+    if(touched.has(id)&&f.units<0.001) f.units=f.inv=0; }
+  /* and takes along what the other side had added to it, as deleting it does */
+  const gone=id=>!!id&&!!had[id]&&!of[id]&&!SS(out)[id];
+  for(const k in out.txns||{}) if(gone(out.txns[k].stockId)) delete out.txns[k];
+  if(out.mf) for(const s of ["txs","sips","swps"]) for(const k in out.mf[s]||{}){ const e=out.mf[s][k]; if(gone(e.fid)) delete out.mf[s][k]; else if(gone(e.to)) delete e.to; }
   return out;
 }
 let loadP=null;                                    /* the load on its way: a save waits for it, see saveNow */
 function loadRemote(){ return loadP||(loadP=loadRemote_().finally(()=>{ loadP=null; })); }
 async function loadRemote_(){
   if(!AUTH||Date.now()<backoffUntil) return false;
-  const who=AUTH.u, seq=editSeq, base=JSON.stringify(liveDoc());
+  const who=AUTH.u, seq=editSeq, pend=pendingSave, base=JSON.stringify(pend?{}:liveDoc());
   try{
     const syms=[...new Set(Object.values(stocks).map(s=>s.symbol).filter(Boolean).concat(esopSyms()))].concat(INDICES.map(i=>i.s));
     const r=await fetch(api("action=load&symbols="+syms.join(",")));
@@ -615,8 +700,14 @@ async function loadRemote_(){
     if(!AUTH||AUTH.u!==who) return false;
     if(j.error){ ready=true; live=false; sync="off"; authGone(j.error); return false; }
     if(j.guest&&!AUTH.g){ AUTH.g=1; try{localStorage.setItem("nivesh_auth",JSON.stringify(AUTH));}catch(e2){} }
-    const both=!!j.data&&editSeq!==seq;
-    if(both) j.data=mergeDoc(JSON.parse(base),JSON.parse(JSON.stringify(liveDoc())),j.data);
+    if(stale&&(sheetOpen||typing())) return false;          /* he opened a form meanwhile: combine when it is closed */
+    const both=!!j.data&&!isGuest()&&(pend||pendingSave||editSeq!==seq), at=j.data&&j.data.savedAt, got=JSON.stringify(j.data);
+    const on=(d,x)=>!!d&&(d.savedAt===x||(Array.isArray(d.seen)&&d.seen.includes(x))), old=!!at&&known.includes(at);
+    if(both){                                  /* a copy already taken in brings nothing new */
+      const mine=JSON.parse(JSON.stringify(liveDoc())), t=tries.slice().reverse().find(t=>on(j.data,t.at)&&!on(synced,t.at));
+      j.data=old||(!t&&saveForce&&Date.now()<replaceTill)?mine:mergeBooks(t?t.doc:synced||JSON.parse(base),mine,j.data);
+    }
+    if(j.data){ took(at); stale=false; if(!old||!synced||tries.some(t=>t.at===at)) synced=JSON.parse(got); }
     if(j.data){ stocks=j.data.stocks||{}; txns=j.data.txns||{};
       if(j.data.history) meta.history=j.data.history;
       if(j.data.esops) meta.esops=j.data.esops;
@@ -741,7 +832,7 @@ async function goNew(){
       showNew("Saving your changes first\u2026",true);
       let tried=false;
       if(pendingSave){ clearTimeout(saveTimer); saveNow().finally(()=>{ tried=true; }); }
-      for(let i=0;i<100&&unsaved()&&!saveNo&&!busy()&&!(tried&&pendingSave);i++) await new Promise(r=>setTimeout(r,250));
+      for(let i=0;i<100&&unsaved()&&!saveNo&&!busy()&&!(tried&&saveErr);i++) await new Promise(r=>setTimeout(r,250));
     }
     if(busy()){ showNew(); return; }
     if(saveNo){ showNew("Your last change was blocked to protect your saved data. Close Folio and open it again."); return; }
@@ -4201,7 +4292,7 @@ function delStock(id,btn){
 function openSheet(title,html){ sheetOpen=true; sheetNo++;   /* closing only hides a sheet: after an await, compare sheetNo */
   $("#sheetTitle").textContent=title; $("#sheetBody").innerHTML=html;
   $("#scrim").classList.add("on"); $("#sheet").classList.add("on"); }
-function closeSheet(){ sheetOpen=false; sheetNo++; $("#scrim").classList.remove("on"); $("#sheet").classList.remove("on"); render(); }
+function closeSheet(){ sheetOpen=false; sheetNo++; $("#scrim").classList.remove("on"); $("#sheet").classList.remove("on"); render(); if(stale) saveAgain(); }
 $("#scrim").addEventListener("click",closeSheet);
 $("#sheetClose").addEventListener("click",closeSheet);
 function showErr(sel,msg){ const el=$(sel); el.textContent=msg; el.style.display="block"; }
@@ -4729,7 +4820,7 @@ function histSheet(id){
 /* settings */
 function signOut(){
   try{localStorage.removeItem("nivesh_auth");}catch(e){}
-  AUTH=null; stocks={}; txns={}; meta={}; ready=false; clearTimeout(saveTimer); pendingSave=saveForce=saveNo=false; mfMail=null; mfMailAt=0; mfChecks=[];
+  AUTH=null; stocks={}; txns={}; meta={}; ready=false; clearTimeout(saveTimer); pendingSave=saveForce=saveNo=stale=false; known=[]; tries=[]; synced=null; mfMail=null; mfMailAt=0; mfChecks=[];
   sheetOpen=false; $("#scrim").classList.remove("on"); $("#sheet").classList.remove("on");
   mountSetup("in");
 }
@@ -4942,7 +5033,7 @@ function cfgSheet(){
       const r=await fetch(api(""),{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({action:"unregister"})});
       const j=await r.json();
       if(j.error) return showErr("#sErr",errMsg(j.error));
-      try{localStorage.removeItem("nivesh_cache_"+AUTH.u);}catch(e2){}
+      try{localStorage.removeItem("nivesh_cache_"+AUTH.u); localStorage.removeItem(unsentKey());}catch(e2){}
       signOut();
     }catch(e2){ showErr("#sErr","Could not reach the server."); }
   });
@@ -5008,8 +5099,11 @@ function mountSetup(mode){
         if(j.data.esops) meta.esops=j.data.esops;
         if(j.data.mf) meta.mf=j.data.mf;
         if(j.data.watch) meta.watch=j.data.watch; } else { stocks={}; txns={}; }
+      known=[]; tries=[]; took(j.data&&j.data.savedAt); synced=j.data?JSON.parse(JSON.stringify(j.data)):null;
       ready=true; live=true; cacheLocal();
+      const more=takeUnsent();                       /* something from before the sign-out was never saved */
       mountShell(); render(); pollQuotes();
+      if(more) loadRemote().then(safeRender);
     }catch(e){ $("#cGo").disabled=false; showErr("#cErr",e.message); }
   });
 }
@@ -5017,7 +5111,9 @@ function mountSetup(mode){
   if("serviceWorker" in navigator){ try{navigator.serviceWorker.register("sw.js");}catch(e){} }
   if(!AUTH){ mountSetup("in"); return; }
   try{ const c=JSON.parse(localStorage.getItem("nivesh_cache_"+AUTH.u)||"null");
-    if(c){ stocks=c.stocks||{}; txns=c.txns||{}; meta=c.meta||{}; idx=c.idx||{}; ready=true; } }catch(e){}
+    if(c){ stocks=c.stocks||{}; txns=c.txns||{}; meta=c.meta||{}; idx=c.idx||{}; ready=true;
+      known=Array.isArray(c.known)?c.known:[]; synced=JSON.parse(JSON.stringify(liveDoc())); }
+    takeUnsent(); }catch(e){}
   const back=backToPlace();                  /* after a Refresh: the same screen, the same spot */
   let y=back?back.y:0, moved=!y; for(const ev of ["pointerdown","wheel","keydown"]) addEventListener(ev,()=>{ moved=true; },{once:true,passive:true});
   mountShell();

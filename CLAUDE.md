@@ -125,6 +125,7 @@ everyone out - leave them alone.
   release gate, its copy generator and their shared extractor (see *The daily Excel*).
 - `tools/nav_test.js` — the release gate's tests for fund prices when mfapi is behind or silent (v108).
 - `tools/update_test.js` — the release gate's tests for the new-version message and its Refresh (v109).
+- `tools/sync_test.js` — the release gate's tests for two devices saving the same document (v110).
 - `tools/auto_test.js`, `tools/mail_test.js` — the release gate's tests for what Folio records by
   itself and for the fund-email reader. Invented funds and amounts only: this repo is public.
 - `tools/check_release.py` + `.github/workflows/pages.yml` — the release gate (v97). Every push
@@ -165,8 +166,8 @@ Backend actions (`?u=<username>&p=<pin>` on every authed call):
   Refused if the new PIN equals the current one or the advisor's. The advisor PIN is unaffected
   (guests resolve through the owner's stored hash, which is updated in step)
 
-The web app now serves the same code as head (Apps Script deployment **"Version 17"**, whose
-`?action=ping` answers **v:19** - two unrelated counters; do not try to align them). The
+The web app now serves the same code as head (Apps Script deployment **"Version 19"**, whose
+`?action=ping` answers **v:21** - two unrelated counters; do not try to align them). The
 head-vs-deployed split described under *Monthly off-Drive backup* is therefore closed: deploying
 head was safe because the owner's authorisation already covered the Mail and Trigger scopes. A *guest* (advisor-PIN) session may read
 `load`, `search` and `quotes` only; `snapshots`/`snapshot` and every POST return `forbidden`,
@@ -668,11 +669,32 @@ old. It also leaves days out for good (29 Sep 2025 is missing for every scheme c
 - Compared on 2026-12-30: 92 prices of 23 funds, all identical. Not changed: `mfNavCached` still prices an old entry that
   has no price of its own at the last known price before it.
 
-**Two copies at once (v107).** The document is saved whole, so an old copy can undo another phone's work. `loadRemote` runs one
-load at a time and, when something was changed here meanwhile, merges three ways (`mergeDoc`: base = what we had when asking;
-`units` and `inv` take both changes) and saves the merged copy back. `saveNow` waits for a load on its way (15 s at most, not when
-the app is hidden). Anything that awaits before writing must check afterwards that its sheet is still open (`sheetNo`, `mfLotsGo`)
-and re-read the fund. `mfCheckDo` reloads, reworks everything (`mfAutoTry`) and acts only if the same question still stands.
+**Two devices at once (v110, 2026-12-30; first step v107).** The document is saved whole, so an old copy could undo another
+device's work. Now every save sends `base`: the `savedAt` stamps of the copies this device has taken in (`known`). The server
+(`save_` in Code.gs, under a script lock) answers `stale` when its copy is not among them; the app then loads it, combines and
+saves again. Nothing extra is fetched on an ordinary day.
+- `mergeBooks(base,mine,theirs)` combines. What changed here wins. A fund's `units` and `inv` are moved by its entries AND can be
+  typed in the fund's form, so: the effect of every changed entry (`u`, `amt` in, `rc` out) is taken out of all three copies, what
+  is left (typed corrections) is combined, and the effects of the entries in the result are added back; only then is it held at 0.
+  So a shared entry counts once and two different ones both count. The same instalment under two ids is one (plan and month, or
+  any shared mail key in `ml`). A payout without `rc` stays in the figures and is summed. A stock or fund deleted on either side
+  stays deleted, with whatever the other side added to it (prices tick inside the document, so "changed there" means nothing). One fund entry, share trade or ESOP lot is never half of each device's version.
+- Common ground: `synced`, the last server copy seen. A save whose answer never came may still have arrived: `tries` keeps the last
+  three, and every saved copy lists what its writer had taken in (`seen`), so a copy built on ours is recognised and ours is the
+  ground. Without that, a later correction elsewhere would be undone. The same change sent again keeps its stamp.
+- A change the server has not confirmed is also kept on the device (`nivesh_unsent_<user>`), so closing the app or a forced
+  sign-out cannot lose it; `takeUnsent` picks it up on opening or signing in. Never for the advisor.
+- It never loads under an open form or a half-typed number; it waits (`stale`, `saveAgain`).
+- A confirmed restore (`force`) may remove things; for ten minutes (`replaceTill`), while the app stays open, it also replaces what
+  another device saved. After that, or once it had arrived, it is combined like any change.
+- `save_` answers `busy` when the stored copy cannot be read or another save holds the lock; the app tries again within a minute.
+- `loadRemote` runs one load at a time; `saveNow` waits for one on its way (15 s at most, not when the app is hidden). Anything
+  that awaits before writing must check afterwards that its sheet is still open (`sheetNo`, `mfLotsGo`) and re-read the fund.
+- App builds before v110 send no `base` and still overwrite; the server accepts them as before, and what such a save drops then
+  reads as deleted. Every device has to be refreshed once.
+- Known and accepted: an old payout without `rc` removed on both devices together with a typed correction is counted twice; after
+  more than 40 saves elsewhere, or more than 3 unanswered ones here, ours is no longer recognised and this device's figure wins.
+- `tools/sync_test.js` runs two pretend devices through the app's real code and the server's real `save_`.
 
 ### Booked P&L for the current FY (Home hero, v87-v90)
 
@@ -1249,7 +1271,8 @@ happily written the funds away.
    **"Folio Backups"**: `snap-<hash8>-YYYY-MM-DD.json` (pruned after 60 days) and
    `keep-<hash8>-YYYY-MM.json` (**permanent, never pruned**).
 3. The app re-loads from the server when it regains focus after >2 min, so a stale tab can't
-   overwrite newer data.
+   overwrite newer data. Since v110 the server also refuses (`stale`) a save made from an outdated copy; see
+   *Two devices at once*.
 4. ⚙ Account → *Go back to an earlier version* browses and restores any snapshot in-app;
    *Save a copy to this device* writes the whole document (`liveDoc()`) as a file. Both restore
    routes preview the copy's contents and name what restoring it would **remove** first.
@@ -1399,8 +1422,8 @@ project **head**, and time-driven triggers run head. The web app used to serve a
 so `?action=ping` answered a lower number than head - that gap was the design, not drift: it kept
 the live app from ever being blocked on scopes it had not been granted. The owner's authorisation
 turned out to already cover Mail + Trigger, so the split was closed and **the web app now serves
-the same code as head** (see *Architecture*): deployment **"Version 17"**, `?action=ping` answers
-**v:19** - two unrelated counters, do not try to align them. Verified live on 2026-12-28.
+the same code as head** (see *Architecture*): deployment **"Version 19"**, `?action=ping` answers
+**v:21** - two unrelated counters, do not try to align them. Verified live on 2026-12-30.
 Redeploying head is still never worth doing mid-market-day.
 
 **Verified end to end on 2026-09-11**, not just by reading code: the trigger was installed and

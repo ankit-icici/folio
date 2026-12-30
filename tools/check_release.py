@@ -4,6 +4,7 @@ Run locally from the repo root:  python3 tools/check_release.py
 
 Checks only what a machine can prove:
   - BUILD in index.html and CACHE in sw.js name the same vN
+  - the page never reloads by itself, only from the Refresh button
   - sw.js deletes only its own old caches, never another app's
   - every file sw.js pre-caches, and every icon/manifest the page links, exists
   - manifest icons: real pixel size = declared size; one file never serves two
@@ -38,6 +39,14 @@ if not build or not cache:
     fail("BUILD (index.html) or CACHE (sw.js) not found")
 elif build.group(1) != cache.group(1):
     fail(f"BUILD {build.group(1)} != CACHE {cache.group(1)} - bump both to the same vN")
+
+# 1a. the app never reloads by itself: the one reload sits in goNew, behind the Refresh button
+reloads = [m.start() for m in re.finditer(r"location\.(?:reload|replace|assign)\s*\(|location(?:\.href)?\s*=[^=]", html)]
+go = html.find("async function goNew(")
+if len(reloads) != 1 or go < 0 or not go < reloads[0] < html.find("\n}\n", go):
+    fail("index.html may reload only once, inside goNew() (the Refresh button), never by itself")
+if len(re.findall(r"\bgoNew\b", re.sub(r"/\*.*?\*/", "", html, flags=re.S))) != 2:
+    fail("goNew() may be started only by the Refresh button")
 
 # 1b. all the owner's apps share one address, so one cache store: clean up only our own
 if "caches.delete" in sw and "/^(folio|nivesh)-v/.test(k) && k !== CACHE" not in sw:

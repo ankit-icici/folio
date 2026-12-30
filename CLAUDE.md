@@ -101,9 +101,9 @@ everyone out - leave them alone.
   account the fund houses write to; see *Entries Folio records by itself*
 - `sw.js` — offline shell cache. **Bump `CACHE` on every release, and `BUILD` in `index.html`
   to the same `vN`.** They are the update mechanism, not decoration: the page fetches `sw.js`
-  with `no-store` on launch, on every return to the foreground, and every 10 min, and reloads
-  itself when the two disagree. Leave them out of step and either nothing updates or the app
-  reload-loops (a `sessionStorage` guard caps it at one reload per build per session).
+  with `no-store` on launch, on every return to the foreground, and every 10 min, and says "New
+  version available" when the two disagree (see *The new-version message*). Leave them out of
+  step and nobody is told, or the message never goes away.
   `BUILD` is shown at the bottom of the Account sheet — ask for it first when the user reports
   a shipped feature as missing; an installed PWA that is only resumed never re-fetches the page,
   which is exactly how one release went unseen.
@@ -124,6 +124,7 @@ everyone out - leave them alone.
 - `tools/excel_smoke.js`, `tools/excel_sync.js`, `tools/excel_extract.js` — the daily Excel's
   release gate, its copy generator and their shared extractor (see *The daily Excel*).
 - `tools/nav_test.js` — the release gate's tests for fund prices when mfapi is behind or silent (v108).
+- `tools/update_test.js` — the release gate's tests for the new-version message and its Refresh (v109).
 - `tools/auto_test.js`, `tools/mail_test.js` — the release gate's tests for what Folio records by
   itself and for the fund-email reader. Invented funds and amounts only: this repo is public.
 - `tools/check_release.py` + `.github/workflows/pages.yml` — the release gate (v97). Every push
@@ -1477,7 +1478,7 @@ until curl -s https://ankit-icici.github.io/folio/index.html | grep -q 'BUILD="v
 ```
 
 An installed PWA only re-checks `sw.js` on launch/foreground/10 min, so after a release ask the
-user to foreground the app; `BUILD` at the foot of the Account sheet tells you what they are on.
+user to foreground the app and tap Refresh in the message (or close and reopen it); `BUILD` at the foot of the Account sheet tells you what they are on.
 
 Pages source is **GitHub Actions** (switched 2026-11-13 from "deploy from branch", so the check
 can block a release). Docs-only pushes publish too; that is harmless. Three jobs: check ->
@@ -1489,6 +1490,31 @@ If publish fails: "Re-run failed jobs" (publish only) or a fresh run
 uploads a second artifact ("Multiple artifacts"). A failed publish leaves the previous build
 live, so the app is never broken by it. Commit as
 `ankit-icici <290023174+ankit-icici@users.noreply.github.com>`.
+
+### The new-version message (v109, 2026-12-30)
+
+The owner's rule for all his apps: a small message with a Refresh button; the app never refreshes
+by itself, never covers what he is doing, and refreshing never loses work. Until v108 Folio
+reloaded itself. Now (`checkBuild`, `showNew`, `goNew`, `keepPlace`, `backToPlace`):
+
+- Only a **higher** build number counts, so a rollback must be published under a new number.
+- It appears under the header, in the page and not over it, only once the new `index.html` is
+  really being served, and only with no form open, nothing being typed or saved, and the page at
+  the top. Once shown it stays. It is not shown on the sign-in screen (a typed PIN cannot be kept).
+- Refresh leaves the box being typed in (that stores a target), waits for `pendingSave` and
+  `mfCheckBusy`, and reloads only when both are clear; offline it stays and says so. From then
+  until the new page arrives the app cannot be used (`inert`, "Updating…", undone after 30 s). `mfAutoRun`
+  is not waited for: it writes through `saveRemote`, which sets `pendingSave` at once.
+- `saveNow` (same release): one save at a time, so an older copy can never land last; a change made
+  while the login is locked stays unsaved instead of counting as saved; a confirmed restore keeps
+  its `force` until it is stored; a refused save (`saveNo`) blocks Refresh with its own message. A failed save is sent
+  again every minute and on return to the app (`saveAgain`). Signing in resets `backoffUntil`: after a
+  PIN change elsewhere it stayed 24 h ahead, so nothing was saved until the app was reopened.
+- The tab, filters, open rows, half-typed Plan and ESOP numbers and the scroll position travel in
+  `sessionStorage` (`folio_back`): same login only, used once, ignored after 5 minutes.
+- **A new top-level `let` that holds a screen setting or draft goes into both lists**
+  (`place`, `setPlace`); `tools/update_test.js` fails until it is there or in its skip
+  list. `check_release.py` fails if anything but the Refresh button can reload the page.
 
 **The home-screen icon is not updated by a release.** Android's installed app is a package Chrome
 builds from the manifest; Chrome re-checks it on its own schedule (days), and newer Chrome asks

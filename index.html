@@ -375,6 +375,8 @@ header{display:flex;align-items:center;justify-content:space-between;padding:cal
 .nudge.due{background:var(--gold-soft);border-color:transparent;color:var(--gold);font-size:13px}
 .nudge span{flex:1 1 auto;line-height:1.35}
 .nudge button{flex:0 0 auto;background:transparent;border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:7px 13px;font-size:12px;font-weight:600;white-space:nowrap}
+.nudge button:disabled{opacity:.5}
+#newv button{min-height:40px;padding:0 18px;font-size:13px}
 .nudge.due button{background:var(--gold);border-color:transparent;color:var(--bg)}
 
 .fab{position:fixed;right:calc(50% - 262px);bottom:calc(22px + env(safe-area-inset-bottom));width:56px;height:56px;border-radius:50%;background:var(--btn);color:var(--btn-ink);font-size:24px;line-height:56px;text-align:center;box-shadow:0 10px 28px rgba(28,27,24,.3);z-index:6}
@@ -476,7 +478,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v108";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v109";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false, editSeq=0;   /* editSeq: how many times something changed here */
 
 /* ---------- utils ---------- */
@@ -531,21 +533,30 @@ function liveDoc(){
     ...(meta.mf?{mf:meta.mf}:{}),
     ...(meta.watch?{watch:meta.watch}:{})};
 }
-async function saveNow(force){
-  if(isGuest()||Date.now()<backoffUntil){ pendingSave=false; return; }
+/* saving: the save on its way. saveForce: a restore he confirmed stays "yes, replace it" until it is
+   stored. saveNo: the server refused the last change (it looked like data loss). */
+let saving=null, saveForce=false, saveNo=false;
+async function saveNow(){
+  if(isGuest()){ pendingSave=false; return; }
+  if(Date.now()<backoffUntil) return;                /* locked for a few minutes: still to be saved */
   /* the document is saved whole: saving the old copy now would undo what another phone just did */
   if(loadP&&!document.hidden) await Promise.race([loadP,new Promise(r=>setTimeout(r,15e3))]);
-  if(!AUTH) return;
-  const seq=editSeq;
+  /* one at a time: an older copy that lands last would undo the newer one (a page being hidden can't wait) */
+  const till=Date.now()+15e3;
+  while(saving&&!document.hidden&&Date.now()<till) await Promise.race([saving,new Promise(r=>setTimeout(r,till-Date.now()))]);
+  if(!AUTH||!pendingSave) return;
+  const seq=editSeq; let done; const me=saving=new Promise(r=>{ done=r; });
   try{
-    const body=JSON.stringify({action:"save",force:force===true,
+    const body=JSON.stringify({action:"save",force:saveForce,
       data:{...liveDoc(),savedAt:new Date().toISOString()}});
     /* keepalive lets the save finish after the tab hides, but the browser rejects
        keepalive bodies over 64KB outright - a large document must go without it */
     const r=await fetch(api(""),{method:"POST",headers:{"Content-Type":"text/plain"},
       body,keepalive:body.length<60000});
     const j=await r.json(); pendingSave=!j.saved||seq!==editSeq;   /* changed again meanwhile: that is still to be saved */
+    if(j.saved&&seq===editSeq) saveForce=saveNo=false;           /* not by an older save landing after his yes */
     if(j.error==="suspicious_save"){
+      saveNo=true;
       const st=$("#status");
       if(st){ st.style.display="block";
         st.textContent=j.section
@@ -554,14 +565,19 @@ async function saveNow(force){
           : "Save blocked: this looked like it would erase data. Your saved data is untouched — reload the app."; }
     }
   }catch(e){ pendingSave=true; }
+  finally{ done(); if(saving===me) saving=null; }
   renderHeroOnly();
 }
 function saveRemote(force){
   if(!AUTH||isGuest()) return;
   cacheLocal();
-  clearTimeout(saveTimer); pendingSave=true; editSeq++; renderHeroOnly();
-  saveTimer=setTimeout(()=>saveNow(force),1200);
+  if(force===true) saveForce=true;
+  clearTimeout(saveTimer); pendingSave=true; saveNo=false; editSeq++; renderHeroOnly();
+  saveTimer=setTimeout(saveNow,1200);
 }
+/* a save that failed (no internet, locked) goes out again by itself; a refused one does not */
+function saveAgain(){ if(AUTH&&pendingSave&&!saving&&!saveNo&&!document.hidden) saveNow(); }
+setInterval(saveAgain,60000);
 let lastLoadAt=0, backoffUntil=0;
 function authGone(err){
   if(err==="locked"){          /* someone tripped the strike guard - wait it out */
@@ -673,33 +689,88 @@ document.addEventListener("visibilitychange",async()=>{
      but never while an edit is still waiting to save, or the load clobbers it:
      background tabs throttle the save's debounce timer, so the edit can still be
      in memory only when the tab comes back */
+  saveAgain();
   if(AUTH&&!sheetOpen&&!pendingSave&&Date.now()-lastLoadAt>120000){ await loadRemote(); safeRender(); }
   pollQuotes();
   checkBuild();
   mfSyncNav().then(mfAutoRun);
 });
 setInterval(()=>{ if(!document.hidden) mfAutoRun(); },900000);
-/* An installed PWA that is only resumed never re-fetches index.html, so it can sit
-   on an old build for days. Compare the served build with ours and reload. */
-let newBuild=null, buildAt=0;
+/* ---------- new version ----------
+   An installed PWA that is only resumed never re-fetches index.html, so it can sit on an old
+   build for days. Compare the served build with ours and say so. The page never reloads by
+   itself: only his tap on Refresh does it (goNew), after everything here is saved, and the
+   new version opens on the same screen with the same half-typed numbers (keepPlace). */
+let newBuild=null, buildAt=0, newWait=false, lastTap=0;
+addEventListener("pointerdown",()=>{ lastTap=Date.now(); },{passive:true});
 async function checkBuild(){
   if(newBuild||Date.now()-buildAt<60000) return;
   buildAt=Date.now();
   try{
     const t=await fetch("./sw.js?cb="+Date.now(),{cache:"no-store"}).then(r=>r.text());
     const m=t.match(/folio-(v\d+)/);
-    if(!m||m[1]===BUILD) return;
-    newBuild=m[1];
-    /* reload at most once a session, so a stale CDN copy can never loop */
-    let done=false; try{ done=sessionStorage.getItem("folio_upd")===newBuild; }catch(e){}
-    if(!done&&!sheetOpen&&!/^(INPUT|TEXTAREA)$/.test((document.activeElement||{}).tagName||"")){
-      try{ sessionStorage.setItem("folio_upd",newBuild); }catch(e){}
-      location.reload(); return;
-    }
-    const st=$("#status");
-    if(st){ st.style.display="block"; st.innerHTML='A newer version is ready. <button class="linky" id="upNow">Reload</button>';
-      const b=$("#upNow"); if(b) b.addEventListener("click",()=>location.reload()); }
+    if(!m||!(+m[1].slice(1)>+BUILD.slice(1))) return;       /* an old copy still being served is not news */
+    /* the page itself must be out too, or Refresh would bring the old one back; "reload" also
+       replaces the browser's own copy, which is what the refresh will open */
+    const h=await fetch(location.pathname,{cache:"reload"}).then(r=>r.text());
+    if(!h.includes('BUILD="'+m[1]+'"')) return;
+    newBuild=m[1]; showNew();
   }catch(e){}
+}
+const typing=()=>/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement||{}).tagName||"");
+const unsaved=()=>pendingSave||mfCheckBusy;
+/* It comes up only between things: nothing open, typed or unsaved, no tap in the last 3 seconds, and
+   the page at the top. Once up it stays: hiding it at every save would make the page jump. */
+function showNew(msg,wait){
+  const el=$("#newv"); if(!el||!newBuild) return;
+  if(!msg&&!el.innerHTML&&(sheetOpen||typing()||unsaved()||scrollY>8||Date.now()-lastTap<3000)) return;
+  el.className="nudge due on";
+  el.innerHTML='<span role="status">'+(msg||"New version available")+'</span><button id="newGo"'+(wait?" disabled":"")+'>Refresh</button>';
+  $("#newGo").addEventListener("click",goNew);
+}
+setInterval(()=>{ const el=$("#newv"); if(el&&!el.innerHTML) showNew(); },2000);
+async function goNew(){
+  if(newWait) return;
+  newWait=true;
+  const busy=()=>!AUTH||sheetOpen||typing();          /* he went on with something else: leave him to it */
+  let going=false;
+  try{
+    /* a phone keeps the box in use when a button is tapped; leaving it is what stores its number */
+    if(typing()) document.activeElement.blur();
+    if(unsaved()){
+      showNew("Saving your changes first\u2026",true);
+      let tried=false;
+      if(pendingSave){ clearTimeout(saveTimer); saveNow().finally(()=>{ tried=true; }); }
+      for(let i=0;i<100&&unsaved()&&!saveNo&&!busy()&&!(tried&&pendingSave);i++) await new Promise(r=>setTimeout(r,250));
+    }
+    if(busy()){ showNew(); return; }
+    if(saveNo){ showNew("Your last change was blocked to protect your saved data. Close Folio and open it again."); return; }
+    if(unsaved()){ showNew("Your last change isn\u2019t saved yet. Check your internet, then tap Refresh again."); return; }
+    try{ keepPlace(); }catch(e){ showNew("This browser can\u2019t keep your place. Close Folio and open it again to update."); return; }
+    /* on a slow line this page stays on screen for seconds more: nothing can be changed in it now */
+    going=true; showNew("Updating\u2026",true); $("#app").inert=true;
+    location.reload();
+    setTimeout(()=>{ window.stop(); $("#app").inert=false; newWait=false; showNew(); },30000);      /* it never came: call it off */
+  }finally{ if(!going) newWait=false; }
+}
+/* Where he is and what he has typed but not stored, for the page that opens after Refresh.
+   A new screen setting or draft goes into BOTH lists; tools/update_test.js compares them. */
+const BACK="folio_back";
+const place=()=>({tab,lastStockTab,sortBy,flowPeriod,openMonth,flowSel,flowA,flowB,flowTouched,
+  targetDraft,buyDraft,planMode,planAmt,planMoves,esopOpen,eD,mfPeriod,mfA,mfB,mfTab,mfSel});
+function setPlace(v){
+  ({tab=tab,lastStockTab=lastStockTab,sortBy=sortBy,flowPeriod=flowPeriod,openMonth=openMonth,flowSel=flowSel,
+    flowA=flowA,flowB=flowB,flowTouched=flowTouched,targetDraft=targetDraft,buyDraft=buyDraft,planMode=planMode,
+    planAmt=planAmt,planMoves=planMoves,esopOpen=esopOpen,eD=eD,mfPeriod=mfPeriod,mfA=mfA,mfB=mfB,mfTab=mfTab,mfSel=mfSel}=v);
+}
+function keepPlace(){ sessionStorage.setItem(BACK,JSON.stringify({u:AUTH.u,at:Date.now(),y:Math.round(scrollY),v:place()})); }
+/* null, or how to undo it (`was`) and how far down the page he was (`y`) */
+function backToPlace(){
+  let b=null;
+  try{ b=JSON.parse(sessionStorage.getItem(BACK)||"null"); sessionStorage.removeItem(BACK); }catch(e){}
+  if(!b||!b.v||!AUTH||b.u!==AUTH.u||!(Date.now()-b.at<300000)) return null;
+  const was=place(); setPlace(b.v);
+  return {was,y:+b.y||0};
 }
 
 /* ---------- daily backup nudge ----------
@@ -962,6 +1033,7 @@ function shellHTML(){
     '<button class="tbtn" id="watchBtn" aria-label="Watchlist">☆</button>'+
     '<button class="tbtn" id="themeBtn" aria-label="Theme">◐</button>'+
     '<button class="tbtn" id="cfgBtn" aria-label="Account">⚙</button></div></header>'+
+    '<div class="nudge" id="newv"></div>'+
     '<div class="status" id="status"></div>'+
     '<div class="nudge" id="nudge"></div>'+
     '<section class="idx" id="idx"></section>'+
@@ -3662,7 +3734,7 @@ function mfAutoTry(need,failed){
   return {M,was,res};
 }
 async function mfAutoRun(){
-  const idle=()=>AUTH&&!isGuest()&&live&&!document.hidden&&!sheetOpen;
+  const idle=()=>AUTH&&!isGuest()&&live&&!document.hidden&&!sheetOpen&&!newWait;
   if(mfAutoBusy||mfCheckBusy||!idle()||!Object.keys(mfunds()).length) return;
   mfAutoBusy=true;
   try{
@@ -4657,7 +4729,7 @@ function histSheet(id){
 /* settings */
 function signOut(){
   try{localStorage.removeItem("nivesh_auth");}catch(e){}
-  AUTH=null; stocks={}; txns={}; meta={}; ready=false; mfMail=null; mfMailAt=0; mfChecks=[];
+  AUTH=null; stocks={}; txns={}; meta={}; ready=false; clearTimeout(saveTimer); pendingSave=saveForce=saveNo=false; mfMail=null; mfMailAt=0; mfChecks=[];
   sheetOpen=false; $("#scrim").classList.remove("on"); $("#sheet").classList.remove("on");
   mountSetup("in");
 }
@@ -4929,7 +5001,7 @@ function mountSetup(mode){
       const r=await fetch(BACKEND+"?u="+encodeURIComponent(u)+"&p="+encodeURIComponent(pin)+"&action=load");
       const j=await r.json();
       if(j.error) throw new Error(errMsg(j.error));
-      AUTH={u,p:pin}; if(j.guest) AUTH.g=1;
+      AUTH={u,p:pin}; if(j.guest) AUTH.g=1; backoffUntil=0;       /* signed in: saves and loads run again */
       try{localStorage.setItem("nivesh_auth",JSON.stringify(AUTH));}catch(e){}
       if(j.data){ stocks=j.data.stocks||{}; txns=j.data.txns||{};
         if(j.data.history) meta.history=j.data.history;
@@ -4946,7 +5018,11 @@ function mountSetup(mode){
   if(!AUTH){ mountSetup("in"); return; }
   try{ const c=JSON.parse(localStorage.getItem("nivesh_cache_"+AUTH.u)||"null");
     if(c){ stocks=c.stocks||{}; txns=c.txns||{}; meta=c.meta||{}; idx=c.idx||{}; ready=true; } }catch(e){}
-  mountShell(); render();
+  const back=backToPlace();                  /* after a Refresh: the same screen, the same spot */
+  let y=back?back.y:0, moved=!y; for(const ev of ["pointerdown","wheel","keydown"]) addEventListener(ev,()=>{ moved=true; },{once:true,passive:true});
+  mountShell();
+  try{ render(); }catch(e){ if(!back) throw e; setPlace(back.was); y=0; moved=true; render(); }   /* this build can't show that: Home */
+  if(y) scrollTo(0,y);
   /* both relay calls go out at once - the second used to wait on the first,
      which doubled the cold-start wait before correct prices appeared */
   const dataP=loadRemote(), quoteP=pollQuotes();
@@ -4956,7 +5032,7 @@ function mountSetup(mode){
   render();
   await quoteP;
   if(lastQuotes) applyQuotes(lastQuotes);
-  render();
+  render(); if(!moved) scrollTo(0,y);
 })();
 </script>
 </body>

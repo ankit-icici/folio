@@ -476,7 +476,7 @@ let flowA=null, flowB=null;   /* custom range, "YYYY-MM" each */
 let flowTouched=false;        /* false = the whole period is selected */
 let targetDraft={}, buyDraft={}, planMode="add", planAmt="", planMoves={};
 const POOL2="Satellite";
-const BUILD="v107";   /* keep in step with CACHE in sw.js - shown in Account */
+const BUILD="v108";   /* keep in step with CACHE in sw.js - shown in Account */
 let saveTimer=null, pendingSave=false, editSeq=0;   /* editSeq: how many times something changed here */
 
 /* ---------- utils ---------- */
@@ -1851,17 +1851,16 @@ async function mfSyncNav(){
   const funds=mfunds(), ids=Object.keys(funds).filter(k=>funds[k].code);
   if(!ids.length||Date.now()-mfSyncAt<6*3600e3) return;
   mfSyncAt=Date.now();
-  let changed=false;
-  await Promise.all(ids.map(async id=>{
-    try{
-      const j=await mfApi(funds[id].code+"/latest");
-      const row=(j.data||[])[0]; if(!row) return;
-      const nav=parseFloat(row.nav), f=funds[id];
-      if(!(nav>0)) return;
-      if(f.navDate&&f.navDate!==row.date&&+f.nav>0) f.prevNav=+f.nav;  /* yesterday, for day P&L */
-      if(f.nav!==nav||f.navDate!==row.date){ f.nav=nav; f.navDate=row.date; changed=true; }
-    }catch(e){}
-  }));
+  const got={}; let short=false, changed=false;
+  await Promise.all(ids.map(async id=>{ const code=+funds[id].code, q=await mfLatest(code); got[id]={...q,code}; if(q.short) short=true; }));
+  if(short) mfSyncAt=Date.now()-6*3600e3+10*60e3;                   /* behind, and the official source did not answer: soon again */
+  for(const [id,q] of Object.entries(got)){                         /* onto the books as they are now, not as they were before the wait */
+    const f=mfunds()[id]; if(!f||+f.code!==q.code||!(q.nav>0)) continue;
+    const was=navDateOk(f.navDate)?navIso(f.navDate):"";
+    if(was>navIso(q.date)&&was<=today()) continue;                  /* never back to an older price */
+    if(f.navDate!==q.date){ if(q.prev>0) f.prevNav=q.prev; else if(f.navDate&&+f.nav>0) f.prevNav=+f.nav; }  /* the day before, for day P&L */
+    if(f.nav!==q.nav||f.navDate!==q.date){ f.nav=q.nav; f.navDate=q.date; changed=true; }
+  }
   if(changed){ cacheLocal(); saveRemote(); safeRender(); }
 }
 
@@ -2292,11 +2291,15 @@ const planDoneIds=kind=>{const m={}; for(const d of planStatus(kind).done) m[d.i
    that fund unpriceable for the rest of the session. */
 const NAVH_KEY="nivesh_navh";
 /* mfNavLo = how far back the copy reaches ("" = the fund's whole life) */
-let mfNavHist={}, mfNavAt={}, mfNavLo={}, mfNavFail={};
+/* mfNavGone = the working days AMFI says have no price (holidays); mfNavShort = AMFI was needed and
+   did not answer; mfNavTried = when a day (code:day) was last looked for */
+let mfNavHist={}, mfNavAt={}, mfNavLo={}, mfNavFail={}, mfNavGone={}, mfNavShort={}, mfNavTried={};
 const navIso=x=>x.slice(6,10)+"-"+x.slice(3,5)+"-"+x.slice(0,2);
 try{ const s=JSON.parse(localStorage.getItem(NAVH_KEY)||"{}");
   for(const [c,v] of Object.entries(s))
     if(v&&Array.isArray(v.h)&&v.h.length&&v.at){ mfNavHist[c]=v.h; mfNavAt[c]=v.at;
+      if(Array.isArray(v.x)) mfNavGone[c]=Object.fromEntries(v.x.map(d=>[d,1]));
+      const n=navIso(v.h[0].date); if(n<v.at&&mfBehind(n)) mfNavAt[c]=n;   /* it ends too early: no answer past its newest price */
       mfNavLo[c]=typeof v.lo==="string"?v.lo:navIso(v.h[v.h.length-1].date); }   /* copies from before v106 */
 }catch(e){}
 const mfNavCovers=(code,day)=>!!mfNavHist[code]&&!!mfNavAt[code]&&day<=mfNavAt[code]&&day>=(mfNavLo[code]||"");
@@ -2327,18 +2330,112 @@ async function mfApi(path,waits=[6e3,12e3]){
   }
   throw new Error("mfapi did not answer");
 }
+/* ---------- the official prices, whenever mfapi is behind or skips a day (v108) ----------
+   mfapi is a free copy of AMFI's prices. It can stand still for days (from 28 Dec 2026, for every
+   fund, so SIPs stayed pending and values were old) and it leaves days out for good (29 Sep 2025).
+   AMFI does not let a web page read its files, so the backend does (`action=navs`).
+   THE RULE: a price stands for a day only when it is that very day's, or when AMFI has confirmed
+   that every working day in between had none. Anything else is asked, never assumed. */
+function navDateOk(x){ return /^\d\d-\d\d-\d{4}$/.test(x||""); }
+function mfWeekend(d){ return [0,6].includes(new Date(d+"T00:00:00Z").getUTCDay()); }
+/* the last working day before today: its price should be out */
+function mfDue(){ let t=Date.parse(today()+"T00:00:00Z"), d; do{ t-=864e5; d=new Date(t).toISOString().slice(0,10); }while(mfWeekend(d)); return d; }
+function mfBehind(iso){ return iso<mfDue(); }
+/* every working day from a up to, not including, b is known to have no price */
+function mfNavSolid(code,a,b,h){
+  const gone=mfNavGone[code]||{};
+  for(let d=a;d<b;d=isoAdd(d,1)) if(!mfWeekend(d)&&!gone[d]&&!(h&&h[d])) return false;
+  return true;
+}
+/* several lists as one: newest first, one price a day, the earlier list wins */
+function mfJoin(...lists){
+  const m={};
+  for(const l of lists) for(const r of l||[]) if(r&&navDateOk(r.date)&&parseFloat(r.nav)>0){ const k=navIso(r.date); if(!(k in m)) m[k]=r; }
+  return Object.keys(m).sort().reverse().map(k=>m[k]);
+}
+/* mfapi's newest rows are old, or a working day is missing between the two that make a day's change */
+function mfDoubt(rows){
+  if(!rows.length||mfBehind(navIso(rows[0].date))) return true;
+  return rows.length>1&&!mfNavSolid(0,isoAdd(navIso(rows[1].date),1),navIso(rows[0].date));
+}
+const mfOff={}, mfOffJob={}; let mfOffFail=0;
+/* {from,to,rows,shut} for one fund, or null = no answer. rows: newest first, in mfapi's own form;
+   shut: working days on which the whole market had no price. The last fortnight, or the fortnight
+   around `at` when that is older. One request serves every fund waiting for the last fortnight;
+   an answer is good for an hour. */
+async function mfOfficial(code,at){
+  code=+code; at=at&&at<isoAdd(today(),-7)?at:"";
+  const key=c=>c+":"+at, have=c=>mfOff[key(c)]&&Date.now()-mfOff[key(c)].at<3600e3?mfOff[key(c)]:null;
+  if(have(code)) return have(code);
+  if(!AUTH) return null;
+  if(!mfOffJob[key(code)]){
+    if(Date.now()-mfOffFail<120e3) return null;
+    const all=at?[code]:[...new Set([code,...Object.values(mfunds()).map(f=>+f.code),...Object.values(meta.watch||{}).map(w=>+w.code)])]
+      .filter(c=>c>0&&!have(c)&&!mfOffJob[key(c)]).slice(0,40);
+    const job=(async()=>{
+      const c=new AbortController(), tm=setTimeout(()=>c.abort(),30e3); let ok=false;
+      try{
+        const j=await (await fetch(api("action=navs&codes="+all.join(",")+(at?"&day="+at:"")),{cache:"no-store",signal:c.signal})).json();
+        if(j&&j.navs&&mfDayOk(j.from)&&mfDayOk(j.to)) for(const k of all) if(Array.isArray(j.navs[k])){
+          mfOff[key(k)]={from:j.from,to:j.to,at:Date.now(),shut:(j.shut||[]).filter(mfDayOk),rows:mfJoin(j.navs[k])}; ok=true; }
+      }catch(e){}
+      finally{ clearTimeout(tm); if(!ok) mfOffFail=Date.now(); for(const k of all) delete mfOffJob[key(k)]; }
+    })();
+    for(const k of all) mfOffJob[key(k)]=job;
+  }
+  await mfOffJob[key(code)]; return have(code);
+}
+/* What AMFI's answer says about the days without a price: a market holiday, or a day this fund
+   itself skipped (overseas funds do) - that one only after four days, as it may just be late. */
+function mfNavLearn(code,off){
+  const has={}, gone=mfNavGone[code]||(mfNavGone[code]={}), top=off.rows.length?navIso(off.rows[0].date):"", late=isoAdd(today(),-4);
+  for(const r of off.rows) has[navIso(r.date)]=1;
+  for(let d=off.from;d<=off.to&&d<=today();d=isoAdd(d,1))
+    if(has[d]) delete gone[d];
+    else if(!mfWeekend(d)&&(off.shut.includes(d)||(d<top&&d<=late))) gone[d]=1;
+}
+/* A fund's newest price: {nav,date,prev,short}. `prev` = the day before's, known only when AMFI
+   was asked; `short` = it is behind and AMFI did not answer. */
+async function mfLatest(code){
+  let row=null, prev=0;
+  try{ const r=((await mfApi(code+"/latest")).data||[])[0]; if(r&&navDateOk(r.date)&&parseFloat(r.nav)>0) row=r; }catch(e){}
+  if(!row||mfBehind(navIso(row.date))){
+    const off=await mfOfficial(code), o=off&&off.rows[0];
+    if(!off) return row?{nav:parseFloat(row.nav),date:row.date,short:true}:{short:true};
+    if(o&&(!row||navIso(o.date)>navIso(row.date))){ prev=parseFloat((off.rows[1]||row||{}).nav)||0; row=o; }
+  }
+  return row?{nav:parseFloat(row.nav),date:row.date,prev}:{};
+}
 /* A fund's prices for the stretch that is needed, and only failing that its whole life. */
-async function mfNavGet(code,day){
+async function mfNavGet(code,day,quick){                            /* quick: there is a copy to go on from */
   const from=mfNavFrom(code,day), rows=j=>j&&Array.isArray(j.data)?j.data:[];
   if(from) try{ const h=rows(await mfApi(code+"?startDate="+from+"&endDate="+today())); if(h.length) return {h,lo:from}; }catch(e){}
+  if(quick&&from) return {h:[],lo:""};
   return {h:rows(await mfApi(code,from?[25e3]:[12e3,25e3])),lo:""};
 }
 function mfNavFetch(code,day){
   if(!mfNavLoading[code]) mfNavLoading[code]=(async()=>{
     try{
-      const {h,lo}=await mfNavGet(code,day);
-      if(!h.length) throw 0;
+      const kept=mfNavHist[code]||[], kLo=mfNavLo[code]||"", from=mfNavFrom(code,day), usable=kept.length&&(!kLo||(from&&kLo<=from));
+      let got=null, h, lo; try{ got=await mfNavGet(code,day,usable); }catch(e){}
+      if(got&&got.h.length){ lo=got.lo; h=mfJoin(got.h,kept); }      /* the copy may hold days mfapi lacks */
+      else if(usable){ got=null; h=kept; lo=kLo; }                  /* mfapi is down: go on from the copy */
+      else throw 0;
+      /* working days without a price, lately or around the day asked for: only AMFI can say why */
+      const has={}, ds=h.map(r=>navIso(r.date)), end=isoAdd(mfDue(),1), ask=[]; for(const d of ds) has[d]=1;
+      if(!mfNavSolid(code,isoAdd(today(),-14),end,has)) ask.push("");
+      if(mfDayOk(day)&&day<isoAdd(today(),-7)){
+        const a=ds.find(d=>d<=day)||day, b=ds.filter(d=>d>=day).pop()||isoAdd(day,8);
+        if(!mfNavSolid(code,isoAdd(day,-8)>a?isoAdd(day,-8):a,b<end?b:end,has)) ask.push(day);
+      }
+      let short=false;
+      for(const off of await Promise.all(ask.map(at=>mfOfficial(code,at)))){
+        if(!off){ short=true; continue; }
+        h=mfJoin(off.rows,h); mfNavLearn(code,off);
+      }
+      if(!got&&short) throw 0;
       mfNavHist[code]=h; mfNavAt[code]=today(); mfNavLo[code]=lo; delete mfNavFail[code];
+      if(short) mfNavShort[code]=Date.now(); else{ delete mfNavShort[code]; if(day) mfNavTried[code+":"+day]=Date.now(); }
       for(const k in mfNavMemo) if(k.startsWith(code+":")) delete mfNavMemo[k];
       mfNavKeep();
     }catch(e){ mfNavFail[code]=Date.now(); }
@@ -2358,7 +2455,7 @@ function mfNavKeep(){
       if(!mfNavAt[c]) continue;
       const lo=first[c]?new Date(Date.parse(first[c]+"T00:00:00Z")-40*864e5).toISOString().slice(0,10):"";
       const had=mfNavLo[c]||"";
-      out[c]={at:mfNavAt[c],lo:lo>had?lo:had,h:h.filter(r=>navIso(r.date)>=lo)};
+      out[c]={at:mfNavAt[c],lo:lo>had?lo:had,x:Object.keys(mfNavGone[c]||{}).filter(d=>d>=lo),h:h.filter(r=>navIso(r.date)>=lo)};
     }
     localStorage.setItem(NAVH_KEY,JSON.stringify(out));
   }catch(e){}
@@ -2383,12 +2480,20 @@ async function mfNavOn(code,day){
        old price must never pass for this day's */
     if(!mfNavCovers(code,day)) return null;
     let r=find();
+    /* a working day whose price should be out lies between the price found and the day asked */
+    const due=mfDue(), bad=()=>!!r&&!mfNavSolid(code,isoAdd(r.date,1),isoAdd(day<due?day:due,1));
     /* A day's price comes out that evening or a day or two later. A copy downloaded too close
        to the day may only hold the price before it, so look again (at most once a day). */
-    if(r&&r.date<day&&mfNavAt[code]<today()&&
-       Date.parse(mfNavAt[code]+"T00:00:00Z")-Date.parse(day+"T00:00:00Z")<4*864e5){
+    const early=()=>r&&r.date<day&&mfNavAt[code]<today()&&
+       Date.parse(mfNavAt[code]+"T00:00:00Z")-Date.parse(day+"T00:00:00Z")<4*864e5;
+    const wait=()=>Date.now()-(mfNavShort[code]||0)<120e3;             /* AMFI has just failed to answer: every row of a list comes here */
+    for(let i=0;i<2&&!wait()&&(early()||(bad()&&Date.now()-(mfNavTried[code+":"+day]||0)>600e3));i++){
       await mfNavFetch(code,day); r=find();
+      if(mfNavFail[code]||mfNavShort[code]) break;
     }
+    /* not checked, or simply not out yet: not a price to offer. A closed fund keeps its last one */
+    const top=(mfNavHist[code]||[])[0], open=top&&navIso(top.date)>=isoAdd(today(),-20);
+    if(bad()&&(open||mfNavFail[code]||mfNavShort[code])) return null;
     return syn&&(!r||syn.date>r.date)?syn:r;
   }catch(e){}
   return null;
@@ -2614,9 +2719,9 @@ function mfNavAuto(code,dSel,nSel,hSel,after,noInit){
     const r=await mfNavOn(code,d);
     if(mine!==seq||!nEl.isConnected) return;
     if(r){ dirty=false; nEl.value=r.nav;
-      note("Price on "+nice(r.date)+(r.date===d?"":" \u2014 the last traded day before the date you picked"));
+      note("Price on "+nice(r.date)+(r.date===d?"":!mfWeekend(d)&&d>mfDue()?" \u2014 the newest so far; the date you picked has no price yet":" \u2014 the last traded day before the date you picked"));
       if(after) after(); }
-    else note("Couldn\u2019t look the price up \u2014 check it against the AMC\u2019s confirmation.");
+    else note("That day\u2019s price isn\u2019t available yet \u2014 check it against the AMC\u2019s confirmation.");
   };
   dEl.addEventListener("change",()=>look(true));
   if(!noInit) look(false);
@@ -2926,8 +3031,8 @@ function mfPlanSheet(kind,id){
         document.querySelectorAll("[data-pnc]").forEach(b=>b.addEventListener("click",async()=>{
           npick={code:+b.dataset.pnc,name:b.dataset.pnn,nav:0};
           $("#pNName").value=npick.name; $("#pNSug").innerHTML=""; drawNPick();
-          try{ const me=npick, jj=await mfApi(me.code+"/latest"); if(npick!==me) return;
-            const row=(jj.data||[])[0]; if(row){ npick.nav=parseFloat(row.nav); npick.navDate=row.date; drawNPick(); } }catch(e){}
+          try{ const me=npick, q=await mfLatest(me.code); if(npick!==me) return;
+            if(q.nav>0){ npick.nav=q.nav; npick.navDate=q.date; drawNPick(); } }catch(e){}
         }));
       }catch(e){ if(mine===mfSeq) $("#pNSug").innerHTML='<p class="hint">Couldn’t reach the NAV service — the name you typed is kept.</p>'; }
     },350);
@@ -3539,7 +3644,7 @@ let mfMail=null, mfMailAt=0, mfAutoBusy=false, mfChecks=[]; const mfAsked={};
 function mfPriceFrom(code,day,need){
   let hit=null;
   if(mfNavCovers(code,day)) for(const r of mfNavHist[code]){ const d=navIso(r.date); if(d<day) break; const n=parseFloat(r.nav); if(n>0) hit={nav:n,date:d}; }
-  if(hit) return hit;
+  if(hit&&mfNavSolid(code,day,hit.date)) return hit;                /* a later day's price only when the days before it had none */
   const f=Object.values(mfunds()).find(x=>+x.code===+code&&/^\d\d-\d\d-\d{4}$/.test(x.navDate||""));
   if(f&&+f.nav>0&&navIso(f.navDate)===day) return {nav:+f.nav,date:day};
   if(Date.now()-(mfAsked[code+day]||0)<2*3600e3) return null;       /* asked lately and it was not out */
@@ -3580,7 +3685,7 @@ async function mfAutoRun(){
       if(codes.length&&i<4){                                        /* prices first, then all over again from a fresh copy */
         for(const c of codes) mfAsked[c+need[c]]=Date.now();
         await Promise.all(codes.map(c=>mfNavFetch(c,need[c])));
-        for(const c of codes) if(mfNavFail[c]){ failed[c]=1; delete mfAsked[c+need[c]]; }
+        for(const c of codes) if(mfNavFail[c]||mfNavShort[c]||!mfNavTried[c+":"+need[c]]){ failed[c]=1; delete mfAsked[c+need[c]]; }
         continue;
       }
       mfChecks=res.checks;
@@ -3647,7 +3752,7 @@ async function mfCheckDo(i,act,b){
       await Promise.all(codes.map(x=>mfNavFetch(x,need[x])));
       if(!AUTH||sheetOpen) return safeRender();
       now=mfAutoTry({},{}).res.checks.find(same);
-      if(!now&&codes.some(x=>mfNavFail[x])) return safeRender();    /* no connection: the question stays */
+      if(!now&&codes.some(x=>mfNavFail[x]||mfNavShort[x]||!mfNavTried[x+":"+need[x]])) return safeRender();    /* no connection: the question stays */
     }
     if(!now){ mfChecks=mfChecks.filter(x=>x!==c); render(); return; }
     mfCheckApply(now,act,same);
@@ -3731,8 +3836,8 @@ function mfSheet(id){
         document.querySelectorAll("[data-mfc]").forEach(b=>b.addEventListener("click",async()=>{
           pick={code:+b.dataset.mfc,name:b.dataset.mfn,nav:0};
           $("#mName").value=pick.name; $("#mSug").innerHTML=""; drawPick();
-          try{ const me=pick, jj=await mfApi(me.code+"/latest"); if(pick!==me) return;
-            const row=(jj.data||[])[0]; if(row){ pick.nav=parseFloat(row.nav); pick.navDate=row.date; drawPick(); } }catch(e){}
+          try{ const me=pick, q=await mfLatest(me.code); if(pick!==me) return;
+            if(q.nav>0){ pick.nav=q.nav; pick.navDate=q.date; drawPick(); } }catch(e){}
         }));
       }catch(e){ if(mine===mfSeq) $("#mSug").innerHTML='<p class="hint">Couldn’t reach the NAV service.</p>'; }
     },350);
@@ -3747,6 +3852,7 @@ function mfSheet(id){
       M.funds[k]={...old,name,
         /* a box he did not touch keeps today's figure: a fresh copy may have landed while this was open */
         units:id&&u===+u0?old.units:u,inv:id&&inv===+i0?old.inv:inv,who:who||undefined,priv:priv?1:undefined,lump:lump?1:undefined,
+        ...(pick&&+pick.code!==+old.code?{navDate:undefined,prevNav:undefined}:{}),   /* those were another scheme's */
         ...(pick?{code:pick.code,...(pick.nav?{nav:pick.nav,navDate:pick.navDate||old.navDate}:{})}:{})};});
     mfSyncAt=0; closeSheet(); setTab("mf"); mfSyncNav();
   });
@@ -4200,8 +4306,9 @@ async function watchPrices(){
   const from=new Date(Date.now()-14*86400000).toISOString().slice(0,10);
   await Promise.all(funds.map(async([id,w])=>{
     try{
-      const j=await mfApi(w.code+"?startDate="+from+"&endDate="+today());
-      const rows=(j&&j.data)||[], a=parseFloat((rows[0]||{}).nav), b=parseFloat((rows[1]||{}).nav);
+      let rows=[]; try{ rows=(await mfApi(w.code+"?startDate="+from+"&endDate="+today())).data||[]; }catch(e){}
+      if(mfDoubt(rows)){ const off=await mfOfficial(w.code); if(off) rows=mfJoin(off.rows,rows); }
+      const a=parseFloat((rows[0]||{}).nav), b=parseFloat((rows[1]||{}).nav);
       const d=rows[0]?rows[0].date.split("-"):null;
       const when=d?new Date(d[2]+"-"+d[1]+"-"+d[0]+"T00:00:00").toLocaleDateString("en-IN",{day:"numeric",month:"short"}):"";
       watchCell(id,a,b>0?(a-b)/b*100:NaN,"NAV"+(when?" · "+when:""));

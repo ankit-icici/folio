@@ -123,6 +123,7 @@ everyone out - leave them alone.
   file twice.
 - `tools/excel_smoke.js`, `tools/excel_sync.js`, `tools/excel_extract.js` — the daily Excel's
   release gate, its copy generator and their shared extractor (see *The daily Excel*).
+- `tools/nav_test.js` — the release gate's tests for fund prices when mfapi is behind or silent (v108).
 - `tools/auto_test.js`, `tools/mail_test.js` — the release gate's tests for what Folio records by
   itself and for the fund-email reader. Invented funds and amounts only: this repo is public.
 - `tools/check_release.py` + `.github/workflows/pages.yml` — the release gate (v97). Every push
@@ -149,6 +150,8 @@ Backend actions (`?u=<username>&p=<pin>` on every authed call):
   `txns`, `history`, `esops`, `mf`, `savedAt`, not just stocks/txns. Pass `&symbols=A,B` to get
   prices in the same round trip. A guest reply has `guest:true` and is missing `esops` and every
   private fund.
+- `GET action=navs&codes=A,B[&day=YYYY-MM-DD]` → `{from,to,shut,navs:{code:[{date,nav}]}}` - AMFI's own fund prices for the
+  last 15 days, or the 15 around `day`, newest first; `shut` = market holidays; `{navs:null}` when AMFI did not answer (v20, guests too: public data)
 - `GET action=mail` → `{mail:<facts>|null}` - what the fund-email reader found (v19, owner only)
 - `GET action=quotes&symbols=A,B` → live NSE prices, server-cached 45 s
 - `GET action=snapshots` / `GET action=snapshot&day=YYYY-MM-DD|YYYY-MM` → restore points
@@ -644,6 +647,25 @@ claude api cost" - then "Yes, build both". No AI and no paid service is involved
 - **When a fund house changes its email layout**, that email shows up under *To check* as unread.
   Add its pattern to `MAIL_RULES`, a made-up sample to `tools/mail_test.js`, and paste the file into
   the "Folio fund mail" project (no deployment: the timer runs the saved code).
+
+**When mfapi is behind or skips a day (v108, 2026-12-30).** mfapi is a free copy of AMFI's prices, not the source. From
+28 Dec 2026 it stood still at 24 Dec for every fund, so two SIPs stayed pending (their emails had been read) and values were
+old. It also leaves days out for good (29 Sep 2025 is missing for every scheme checked; AMFI has it).
+- **The rule: a price stands for a day only when it is that very day's, or when AMFI has confirmed that every working day in
+  between had none.** `mfNavSolid` checks it; `mfPriceFrom` (what gets recorded) and `mfNavOn` (what a sheet offers) obey it.
+  Before this, mfapi returning without its missed days would have recorded a SIP at a later day's price.
+- AMFI does not let a web page read its files, so the backend does (`action=navs`, `amfiNavs_`): three 5-day pieces (about
+  1 MB a trading day), all or nothing, kept half an hour; `&day=` gives the fortnight around an older day. `shut` = market
+  holidays, told by the count (about 600 schemes report then, 8,700 on a working day) once a later day is out in full.
+- In the app `mfOfficial(code,at)` is the one way to ask. `mfNavFetch` asks when a working day is missing in the last
+  fortnight or around the day wanted, joins by date (`mfJoin`) and notes days without a price in `mfNavGone` (stored as `x`).
+  A day only one fund skipped (overseas funds) counts after four days; until then it may just be late.
+- So an instalment due on a market holiday needs AMFI's answer even when mfapi is well. A "my SIP is pending" starts here:
+  does `action=navs` answer, and does its `shut` list the day?
+- `mfNavShort` = AMFI was needed and did not answer: nothing is recorded or offered on a guess, and it is tried again soon.
+  `mfSyncNav` never goes back to an older price. The watchlist, fund pickers and daily Excel use the same source.
+- Compared on 2026-12-30: 92 prices of 23 funds, all identical. Not changed: `mfNavCached` still prices an old entry that
+  has no price of its own at the last known price before it.
 
 **Two copies at once (v107).** The document is saved whole, so an old copy can undo another phone's work. `loadRemote` runs one
 load at a time and, when something was changed here meanwhile, merges three ways (`mergeDoc`: base = what we had when asking;

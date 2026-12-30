@@ -1,6 +1,6 @@
 /* ------------------------------------------------------------------------
    Mirror of the Apps Script project HEAD, which is also what the web app serves
-   (Apps Script deployment "Version 17"; its own `?action=ping` reports v:19 -
+   (Apps Script deployment "Version 18"; its own `?action=ping` reports v:20 -
    the two counters are unrelated, do not try to make them match).
    The editor is the source of truth: re-read it before changing anything.
    ------------------------------------------------------------------------ */
@@ -92,6 +92,80 @@ function quotes_(csv){
   }
   return out;
 }
+
+/* The official fund prices, straight from AMFI, for the last NAV_DAYS days, or for the NAV_DAYS
+   around `at` (yyyy-mm-dd) when that is older: {from,to,shut:[days],navs:{code:[{date:'dd-mm-yyyy',
+   nav:'..'} newest first]}}. `shut` = days on which the market had no prices, a holiday: about 600
+   schemes report then against 8,700 on a working day, and it counts only once a later day is out in
+   full. AMFI's file holds every scheme in the country (about 1 MB a day), so it is read in pieces
+   side by side and only the codes asked for are kept, for half an hour. All pieces or nothing: a
+   missing piece would read as days without a price. null = AMFI did not answer properly. */
+var NAV_DAYS=15;
+function amfiNavs_(csv,at){
+  var seen={}, codes=String(csv||'').split(',').filter(function(s){
+    return /^\d{4,7}$/.test(s)&&!seen[s]&&(seen[s]=1); }).slice(0,60);
+  if(!codes.length) return null;
+  var back=0;                                                       /* the window ends this many days ago */
+  if(/^\d{4}-\d\d-\d\d$/.test(at||'')) back=Math.max(0,Math.floor((Date.now()-Date.parse(at+'T00:00:00+05:30'))/864e5)-7)||0;
+  if(back>9000) return null;
+  var fmt=function(n,f){ return Utilities.formatDate(new Date(Date.now()-(back+n)*864e5),'Asia/Kolkata',f); };
+  var from=fmt(NAV_DAYS-1,'yyyy-MM-dd'), to=fmt(0,'yyyy-MM-dd'), out={}, shut=[], miss=[], c=cache_();
+  codes.forEach(function(k){ var v=c.get('av:'+from+':'+k); if(v){ v=JSON.parse(v); out[k]=v.r; shut=v.s; } else miss.push(k); });
+  if(miss.length){
+    var reqs=[], got={}, n={};
+    for(var hi=NAV_DAYS-1; hi>=0; hi-=5) reqs.push({muteHttpExceptions:true,
+      url:'https://portal.amfiindia.com/DownloadNAVHistoryReport_Po.aspx?frmdt='+fmt(hi,'dd-MMM-yyyy')+'&todt='+fmt(Math.max(hi-4,0),'dd-MMM-yyyy')});
+    var days=[]; for(var d=NAV_DAYS-1; d>=0; d--) days.push([fmt(d,'yyyy-MM-dd'),fmt(d,'dd-MMM-yyyy'),fmt(d,'EEE')]);
+    try{
+      var rs=UrlFetchApp.fetchAll(reqs);
+      for(var i=0;i<rs.length;i++){
+        if(rs[i].getResponseCode()!==200) return null;
+        var txt=rs[i].getContentText(), part=amfiParse_(txt,miss); if(!part) return null;
+        miss.forEach(function(k){ got[k]=(got[k]||[]).concat(part[k]); });
+        days.forEach(function(x){ n[x[0]]=(n[x[0]]||0)+txt.split(';'+x[1]).length-1; });
+      }
+    }catch(e){ return null; }
+    shut=amfiShut_(days,n); if(!shut) return null;
+    miss.forEach(function(k){
+      out[k]=got[k].sort(function(a,b){ return a.iso<b.iso?1:-1; }).map(function(r){ return {date:r.date,nav:r.nav}; });
+      c.put('av:'+from+':'+k,JSON.stringify({r:out[k],s:shut}),1800);
+    });
+  }
+  return {from:from,to:to,shut:shut,navs:out};
+}
+/* ==== amfi parser ==== */
+/* One AMFI report -> {code:[{iso,date,nav}]}. The columns are found by their headings, because
+   AMFI has moved them before; null = this is not that report (an error page, say). */
+function amfiParse_(txt,codes){
+  var M={Jan:'01',Feb:'02',Mar:'03',Apr:'04',May:'05',Jun:'06',Jul:'07',Aug:'08',Sep:'09',Oct:'10',Nov:'11',Dec:'12'};
+  txt='\n'+String(txt||'').replace(/^[\uFEFF\s]+/,'');
+  var head=txt.slice(1,txt.indexOf('\n',1)).trim().split(';').map(function(s){ return s.trim().toLowerCase(); });
+  var iN=head.indexOf('net asset value'), iD=head.indexOf('date');
+  if(head[0]!=='scheme code'||iN<0||iD<0||txt.length<50000) return null;
+  var out={};
+  codes.forEach(function(k){
+    var L=out[k]=[], at=0, key='\n'+k+';';
+    while((at=txt.indexOf(key,at))>=0){
+      var end=txt.indexOf('\n',at+1), f=txt.slice(at+1,end<0?txt.length:end).trim().split(';'); at+=key.length;
+      var d=/^(\d\d)-([A-Z][a-z]{2})-(\d{4})$/.exec(String(f[iD]||'').trim()), n=String(f[iN]||'').trim();
+      if(f.length===head.length&&d&&M[d[2]]&&/^\d+(\.\d+)?$/.test(n)&&+n>0)
+        L.push({iso:d[3]+'-'+M[d[2]]+'-'+d[1],date:d[1]+'-'+M[d[2]]+'-'+d[3],nav:n});
+    }
+  });
+  return out;
+}
+/* days = [[iso,,weekday]...] oldest first, n = how many prices each has -> the holidays among them.
+   null = too many to be true: a piece of the report (5 days) came cut short. */
+function amfiShut_(days,n){
+  var most=0; days.forEach(function(x){ most=Math.max(most,n[x[0]]||0); });
+  var full=function(x){ return (n[x[0]]||0)>most*0.7; };
+  var shut=days.filter(function(x,i){ return !/Sat|Sun/.test(x[2])&&(n[x[0]]||0)<most*0.25&&days.slice(i+1).some(full); })
+    .map(function(x){ return x[0]; });
+  for(var p=0;p<days.length;p+=5){ var work=days.slice(p,p+5).filter(function(x){ return !/Sat|Sun/.test(x[2]); });
+    if(work.length>1&&work.every(function(x){ return shut.indexOf(x[0])>=0; })) return null; }
+  return shut.length>3?null:shut;
+}
+/* ==== end amfi parser ==== */
 
 /* Nothing may quietly vanish. Every section of the document is guarded, not just
    stocks/txns: a save that empties a section, or halves a big one, is refused unless
@@ -581,12 +655,28 @@ function excelBlob_(doc, stamp, when, saved, started){
     if (f.code && (+f.units||0) > 0 && codes.indexOf(f.code) < 0) codes.push(f.code); });
   var day = function(ms){ return Utilities.formatDate(new Date(ms), 'Asia/Kolkata', 'yyyy-MM-dd'); };
   if (codes.length){
-    var rs = UrlFetchApp.fetchAll(codes.map(function(c){ return {url:'https://api.mfapi.in/mf/'+c+
-      '?startDate='+day(Date.now()-14*864e5)+'&endDate='+day(Date.now()), muteHttpExceptions:true}; }));
-    rs.forEach(function(res, i){ try {
-      var d = JSON.parse(res.getContentText()).data || [];
-      if (d[0]) navs[codes[i]] = {nav:parseFloat(d[0].nav), prev: d[1] ? parseFloat(d[1].nav) : 0, date:d[0].date};
-    } catch(e){} });
+    var isoOf = function(x){ return x ? x.slice(6)+'-'+x.slice(3,5)+'-'+x.slice(0,2) : ''; }, doubt = {};
+    try {                                    /* one that does not answer must not cost the whole Excel */
+      var rs = UrlFetchApp.fetchAll(codes.map(function(c){ return {url:'https://api.mfapi.in/mf/'+c+
+        '?startDate='+day(Date.now()-14*864e5)+'&endDate='+day(Date.now()), muteHttpExceptions:true}; }));
+      rs.forEach(function(res, i){ try {
+        var d = JSON.parse(res.getContentText()).data || [];
+        if (d[0]) navs[codes[i]] = {nav:parseFloat(d[0].nav), prev: d[1] ? parseFloat(d[1].nav) : 0, date:d[0].date};
+        if (d[1]) for (var t = Date.parse(isoOf(d[1].date))+864e5; t < Date.parse(isoOf(d[0].date)); t += 864e5)
+          if (new Date(t).getUTCDay()%6) doubt[codes[i]] = 1;       /* a working day is missing between the two */
+      } catch(e){} });
+    } catch(e){}
+    /* mfapi behind, silent or with a day left out: AMFI's own prices, as in the app */
+    var due = Date.now() - 864e5;
+    while (/Sat|Sun/.test(Utilities.formatDate(new Date(due), 'Asia/Kolkata', 'EEE'))) due -= 864e5;
+    var old = codes.filter(function(c){ return !navs[c] || doubt[c] || isoOf(navs[c].date) < day(due); });
+    var off = old.length ? amfiNavs_(old.join(',')) : null;
+    if (off) old.forEach(function(c){ var r = off.navs[c] || [];
+      if (r[0] && (!navs[c] || isoOf(r[0].date) >= isoOf(navs[c].date)))
+        navs[c] = {nav:parseFloat(r[0].nav), prev: r[1] ? parseFloat(r[1].nav) : (navs[c] ? navs[c].prev : 0), date:r[0].date}; });
+    /* never an older price than the one the app has saved */
+    Object.keys(F).forEach(function(id){ var f = F[id], v = navs[f.code];
+      if (v && /^\d\d-\d\d-\d{4}$/.test(f.navDate||'') && isoOf(v.date) < isoOf(f.navDate) && isoOf(f.navDate) <= day(Date.now())) delete navs[f.code]; });
   }
   if (Date.now() - started > 120000) throw new Error('prices were too slow today');
   var files = xlBook_(xlSheets_(xlCalc_(doc, quotes, navs), when, saved));
@@ -673,7 +763,7 @@ function setupDailyBackup(){
 
 function doGet(e){
   var p=(e&&e.parameter)||{};
-  if(p.action==='ping') return json_({ok:true,v:19});
+  if(p.action==='ping') return json_({ok:true,v:20});
   var a=auth_(p);
   if(a.err) return json_({error:a.err});
   if(p.action==='login') return json_({ok:true,u:a.u,guest:!!a.guest});
@@ -708,6 +798,11 @@ function doGet(e){
     try{ var mf6=JSON.parse(DriveApp.getFileById(mid).getBlob().getDataAsString()); delete mf6.none;   /* its own list of mails already read */
       return json_({mail:mf6}); }
     catch(e5){ return json_({mail:null,err:'unreadable'}); }
+  }
+  /* AMFI's own prices for the last fortnight, for when mfapi is behind (public data) */
+  if(p.action==='navs'){
+    var nv=amfiNavs_(p.codes,p.day);
+    return json_(nv||{navs:null,err:'no_answer'});
   }
   /* market look-ups are public data - the advisor keeps those; only the
      portfolio's own history and every write stay with the owner */

@@ -29,6 +29,7 @@ jobs:
       - run: node tools/excel_smoke.js
       - run: node tools/auto_test.js
       - run: node tools/mail_test.js
+      - run: node tools/nav_test.js
 
   package:
     needs: check
